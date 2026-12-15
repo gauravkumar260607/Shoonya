@@ -1,0 +1,723 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isBootstrapAdmin() {
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'gauravkumar260607@gmail.com';
+    }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function hasUserDoc() {
+      return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function isAdmin() {
+      return isBootstrapAdmin() || (hasUserDoc() && userDoc().role == 'Administrator');
+    }
+    function isReviewerOrAdmin() {
+      return isAdmin() || (hasUserDoc() && (userDoc().role == 'Reviewer' || userDoc().role == 'Superchecker'));
+    }
+    function isSupercheckerOrAdmin() {
+      return isAdmin() || (hasUserDoc() && userDoc().role == 'Superchecker');
+    }
+
+    // Validation Helpers
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'organizationId', 'preferredLanguage', 'active', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['Administrator', 'Annotator', 'Reviewer', 'Superchecker']
+        && (!('organizationId' in data) || (data.organizationId is string && data.organizationId.size() <= 128))
+        && (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage.size() <= 64))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserDirectory(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'active', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['Administrator', 'Annotator', 'Reviewer', 'Superchecker']
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrganization(data) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['id', 'name', 'organizationId', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'organizationId', 'description', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && isValidId(data.organizationId)
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidLanguage(data) {
+      return data.keys().hasAll(['id', 'englishName', 'nativeName', 'isoCode', 'script', 'supportsTranslation', 'supportsAsr', 'supportsTts', 'supportsOcr', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'englishName', 'nativeName', 'isoCode', 'script', 'supportsTranslation', 'supportsAsr', 'supportsTts', 'supportsOcr', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.englishName is string && data.englishName.size() >= 1 && data.englishName.size() <= 80
+        && data.nativeName is string && data.nativeName.size() >= 1 && data.nativeName.size() <= 80
+        && data.isoCode is string && data.isoCode.size() >= 1 && data.isoCode.size() <= 16
+        && data.script is string && data.script.size() >= 1 && data.script.size() <= 64
+        && data.supportsTranslation is bool
+        && data.supportsAsr is bool
+        && data.supportsTts is bool
+        && data.supportsOcr is bool
+        && data.active is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidDataset(data) {
+      return data.keys().hasAll(['id', 'name', 'datasetType', 'language', 'recordCount', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'datasetType', 'language', 'targetLanguage', 'description', 'recordCount', 'workspaceId', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 180
+        && data.datasetType in ['SentenceText', 'TranslationPair', 'OCRDocument', 'BlockText', 'Conversation', 'SpeechConversation']
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 64
+        && (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 64))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.recordCount is int && data.recordCount >= 0
+        && (!('workspaceId' in data) || (data.workspaceId is string && data.workspaceId.size() <= 128))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidDatasetRecord(data) {
+      return data.keys().hasAll(['id', 'datasetId', 'datasetType', 'language', 'payload', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'datasetId', 'datasetType', 'language', 'targetLanguage', 'domain', 'qualityStatus', 'payload', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.datasetId)
+        && data.datasetType in ['SentenceText', 'TranslationPair', 'OCRDocument', 'BlockText', 'Conversation', 'SpeechConversation']
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 64
+        && (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 64))
+        && (!('domain' in data) || (data.domain is string && data.domain.size() <= 80))
+        && (!('qualityStatus' in data) || (data.qualityStatus is string && data.qualityStatus.size() <= 64))
+        && data.payload is map
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidDatasetVersion(data) {
+      return data.keys().hasAll(['id', 'datasetId', 'versionNumber', 'summary', 'recordCount', 'actorId', 'isShared', 'createdAt'])
+        && data.keys().hasOnly(['id', 'datasetId', 'versionNumber', 'summary', 'recordCount', 'actorId', 'actorName', 'isShared', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.datasetId)
+        && data.versionNumber is int && data.versionNumber >= 1
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && data.recordCount is int && data.recordCount >= 0
+        && data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && data.isShared is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'title', 'workspaceId', 'datasetId', 'annotationType', 'sourceLanguage', 'taskCount', 'status', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'description', 'workspaceId', 'datasetId', 'annotationType', 'sourceLanguage', 'targetLanguage', 'taskCount', 'status', 'annotatorIds', 'reviewerIds', 'supercheckerIds', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1500))
+        && isValidId(data.workspaceId)
+        && isValidId(data.datasetId)
+        && data.annotationType is string && data.annotationType.size() >= 1 && data.annotationType.size() <= 100
+        && data.sourceLanguage is string && data.sourceLanguage.size() >= 1 && data.sourceLanguage.size() <= 64
+        && (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 64))
+        && data.taskCount is int && data.taskCount >= 0
+        && data.status in ['Draft', 'Published', 'Archived']
+        && (!('annotatorIds' in data) || (data.annotatorIds is list && data.annotatorIds.size() <= 50 && (data.annotatorIds.size() == 0 || data.annotatorIds[0] is string)))
+        && (!('reviewerIds' in data) || (data.reviewerIds is list && data.reviewerIds.size() <= 50 && (data.reviewerIds.size() == 0 || data.reviewerIds[0] is string)))
+        && (!('supercheckerIds' in data) || (data.supercheckerIds is list && data.supercheckerIds.size() <= 50 && (data.supercheckerIds.size() == 0 || data.supercheckerIds[0] is string)))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['id', 'projectId', 'datasetId', 'recordId', 'annotationType', 'sourceLanguage', 'status', 'revisionCount', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'projectId', 'datasetId', 'recordId', 'annotationType', 'sourceLanguage', 'targetLanguage', 'status', 'assignedTo', 'reviewerId', 'supercheckerId', 'draftData', 'submittedData', 'reviewData', 'supercheckData', 'revisionCount', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.projectId)
+        && isValidId(data.datasetId)
+        && isValidId(data.recordId)
+        && data.annotationType is string && data.annotationType.size() >= 1 && data.annotationType.size() <= 100
+        && data.sourceLanguage is string && data.sourceLanguage.size() >= 1 && data.sourceLanguage.size() <= 64
+        && (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 64))
+        && data.status in ['Pending', 'Assigned', 'In Progress', 'Submitted', 'Under Review', 'Revision Required', 'Approved', 'Rejected']
+        && (!('assignedTo' in data) || (data.assignedTo is string && data.assignedTo.size() <= 128))
+        && (!('reviewerId' in data) || (data.reviewerId is string && data.reviewerId.size() <= 128))
+        && (!('supercheckerId' in data) || (data.supercheckerId is string && data.supercheckerId.size() <= 128))
+        && (!('draftData' in data) || data.draftData is map)
+        && (!('submittedData' in data) || data.submittedData is map)
+        && (!('reviewData' in data) || data.reviewData is map)
+        && (!('supercheckData' in data) || data.supercheckData is map)
+        && data.revisionCount is int && data.revisionCount >= 0
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidAnnotation(data) {
+      return data.keys().hasAll(['id', 'taskId', 'projectId', 'recordId', 'annotationType', 'authorId', 'version', 'payload', 'status', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'taskId', 'projectId', 'recordId', 'annotationType', 'authorId', 'authorName', 'version', 'payload', 'status', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.taskId)
+        && isValidId(data.projectId)
+        && isValidId(data.recordId)
+        && data.annotationType is string && data.annotationType.size() >= 1 && data.annotationType.size() <= 100
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120))
+        && data.version is int && data.version >= 1
+        && data.payload is map
+        && data.status in ['Draft', 'Submitted', 'Approved', 'Rejected', 'Revision Required']
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['id', 'taskId', 'projectId', 'reviewerId', 'decision', 'isShared', 'createdAt'])
+        && data.keys().hasOnly(['id', 'taskId', 'projectId', 'annotationId', 'reviewerId', 'reviewerName', 'decision', 'comment', 'finalRating', 'isShared', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.taskId)
+        && isValidId(data.projectId)
+        && (!('annotationId' in data) || (data.annotationId is string && data.annotationId.size() <= 128))
+        && data.reviewerId is string && data.reviewerId.size() >= 1 && data.reviewerId.size() <= 128
+        && (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 120))
+        && data.decision in ['Approved', 'Rejected', 'Revision Required']
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 2000))
+        && (!('finalRating' in data) || (data.finalRating is int && data.finalRating >= 0 && data.finalRating <= 4))
+        && data.isShared is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupercheck(data) {
+      return data.keys().hasAll(['id', 'taskId', 'projectId', 'supercheckerId', 'decision', 'isShared', 'createdAt'])
+        && data.keys().hasOnly(['id', 'taskId', 'projectId', 'supercheckerId', 'supercheckerName', 'decision', 'comment', 'isShared', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.taskId)
+        && isValidId(data.projectId)
+        && data.supercheckerId is string && data.supercheckerId.size() >= 1 && data.supercheckerId.size() <= 128
+        && (!('supercheckerName' in data) || (data.supercheckerName is string && data.supercheckerName.size() <= 120))
+        && data.decision in ['Approved', 'Rejected']
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 2000))
+        && data.isShared is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProcessingJob(data) {
+      return data.keys().hasAll(['id', 'toolType', 'userId', 'sourceLanguage', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'toolType', 'userId', 'sourceLanguage', 'targetLanguage', 'status', 'inputSummary', 'outputSummary', 'resultPayload', 'fileId', 'errorMessage', 'createdAt'])
+        && isValidId(data.id)
+        && data.toolType in ['text-to-text', 'ocr', 'speech-to-text', 'speech-to-speech', 'text-to-speech', 'video-subtitle', 'transliteration']
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.sourceLanguage is string && data.sourceLanguage.size() >= 1 && data.sourceLanguage.size() <= 64
+        && (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 64))
+        && data.status in ['Completed', 'Failed']
+        && (!('inputSummary' in data) || (data.inputSummary is string && data.inputSummary.size() <= 5000))
+        && (!('outputSummary' in data) || (data.outputSummary is string && data.outputSummary.size() <= 10000))
+        && (!('resultPayload' in data) || data.resultPayload is map)
+        && (!('fileId' in data) || (data.fileId is string && data.fileId.size() <= 128))
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFile(data) {
+      return data.keys().hasAll(['id', 'fileName', 'originalName', 'mimeType', 'sizeBytes', 'category', 'storageKey', 'downloadUrl', 'uploadedBy', 'isShared', 'createdAt'])
+        && data.keys().hasOnly(['id', 'fileName', 'originalName', 'mimeType', 'sizeBytes', 'category', 'storageKey', 'downloadUrl', 'datasetId', 'uploadedBy', 'isShared', 'createdAt'])
+        && isValidId(data.id)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255
+        && data.originalName is string && data.originalName.size() >= 1 && data.originalName.size() <= 255
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+        && data.sizeBytes is int && data.sizeBytes >= 0
+        && data.category in ['image', 'pdf', 'zip', 'audio', 'video', 'other']
+        && data.storageKey is string && data.storageKey.size() >= 1 && data.storageKey.size() <= 255
+        && data.downloadUrl is string && data.downloadUrl.size() >= 1 && data.downloadUrl.size() <= 512
+        && (!('datasetId' in data) || (data.datasetId is string && data.datasetId.size() <= 128))
+        && data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'message', 'category', 'read', 'linkPath', 'createdAt'])
+        && isValidId(data.id)
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+        && data.read is bool
+        && (!('linkPath' in data) || (data.linkPath is string && data.linkPath.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorId', 'actorRole', 'action', 'entityType', 'entityId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorId', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'details', 'createdAt'])
+        && isValidId(data.id)
+        && data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 64
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 64
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['id', 'ocrMaxSizeMb', 'videoMaxSizeMb', 'maxTranslationChars', 'domainOptions', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ocrMaxSizeMb', 'videoMaxSizeMb', 'maxTranslationChars', 'domainOptions', 'updatedBy', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ocrMaxSizeMb is int && data.ocrMaxSizeMb >= 1 && data.ocrMaxSizeMb <= 500
+        && data.videoMaxSizeMb is int && data.videoMaxSizeMb >= 1 && data.videoMaxSizeMb <= 2000
+        && data.maxTranslationChars is int && data.maxTranslationChars >= 100 && data.maxTranslationChars <= 50000
+        && data.domainOptions is list && data.domainOptions.size() >= 1 && data.domainOptions.size() <= 100 && data.domainOptions[0] is string
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDictionaryEntry(data) {
+      return data.keys().hasAll(['id', 'word', 'language', 'partOfSpeech', 'meaning', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'word', 'language', 'targetLanguage', 'partOfSpeech', 'meaning', 'translation', 'exampleSentence', 'domain', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.word is string && data.word.size() >= 1 && data.word.size() <= 200
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 64
+        && (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 64))
+        && data.partOfSpeech is string && data.partOfSpeech.size() >= 1 && data.partOfSpeech.size() <= 40
+        && data.meaning is string && data.meaning.size() >= 1 && data.meaning.size() <= 1000
+        && (!('translation' in data) || (data.translation is string && data.translation.size() <= 1000))
+        && (!('exampleSentence' in data) || (data.exampleSentence is string && data.exampleSentence.size() <= 1000))
+        && (!('domain' in data) || (data.domain is string && data.domain.size() <= 80))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedPhrase(data) {
+      return data.keys().hasAll(['id', 'userId', 'sourceLanguage', 'targetLanguage', 'sourceText', 'translatedText', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'sourceLanguage', 'targetLanguage', 'sourceText', 'translatedText', 'category', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.sourceLanguage is string && data.sourceLanguage.size() >= 1 && data.sourceLanguage.size() <= 64
+        && data.targetLanguage is string && data.targetLanguage.size() >= 1 && data.targetLanguage.size() <= 64
+        && data.sourceText is string && data.sourceText.size() >= 1 && data.sourceText.size() <= 2000
+        && data.translatedText is string && data.translatedText.size() >= 1 && data.translatedText.size() <= 2000
+        && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidLanguageResource(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'language', 'content', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'category', 'language', 'script', 'content', 'translation', 'mediaUrl', 'authorName', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.category in ['primer', 'folklore', 'song', 'proverb', 'grammar', 'other']
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 64
+        && (!('script' in data) || (data.script is string && data.script.size() <= 64))
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 5000
+        && (!('translation' in data) || (data.translation is string && data.translation.size() <= 5000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 512))
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isShared is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidJagoMessage(data) {
+      return data.keys().hasAll(['id', 'sessionId', 'userId', 'language', 'role', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'sessionId', 'userId', 'language', 'role', 'text', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.sessionId)
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 64
+        && data.role in ['user', 'assistant']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 10000
+        && data.createdAt is timestamp;
+    }
+
+    // Connection test probe
+    match /test/{docId} {
+      allow get: if isSignedIn();
+    }
+
+    // Private User Profiles (PII isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(userId) && isVerified() && isValidUser(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (
+          (request.auth.uid == userId && incoming().uid == request.auth.uid && (incoming().role == 'Annotator' || isBootstrapAdmin()))
+          || isAdmin()
+        );
+      allow update: if isValidId(userId) && isVerified() && isValidUser(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().uid == existing().uid
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'organizationId', 'preferredLanguage', 'active', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organizationId', 'preferredLanguage', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Non-PII User Directory
+    match /user_directory/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && existing().active is bool;
+      allow create: if isValidId(userId) && isVerified() && isValidUserDirectory(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          (request.auth.uid == userId && incoming().uid == request.auth.uid && (incoming().role == 'Annotator' || isBootstrapAdmin()))
+          || isAdmin()
+        );
+      allow update: if isValidId(userId) && isVerified() && isValidUserDirectory(incoming())
+        && incoming().updatedAt == request.time && incoming().uid == existing().uid
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'active', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Organizations
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(orgId) && isAdmin() && isValidOrganization(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(orgId) && isAdmin() && isValidOrganization(incoming())
+        && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(orgId) && isAdmin();
+    }
+
+    // Workspaces
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(workspaceId) && isAdmin() && isValidWorkspace(incoming())
+        && incoming().ownerId == request.auth.uid
+        && exists(/databases/$(database)/documents/organizations/$(incoming().organizationId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) && isAdmin() && isValidWorkspace(incoming())
+        && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(workspaceId) && isAdmin();
+    }
+
+    // Languages
+    match /languages/{languageId} {
+      allow get: if isValidId(languageId) && isSignedIn();
+      allow list: if isSignedIn() && existing().active is bool;
+      allow create: if isValidId(languageId) && isAdmin() && isValidLanguage(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(languageId) && isAdmin() && isValidLanguage(incoming())
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['englishName', 'nativeName', 'isoCode', 'script', 'supportsTranslation', 'supportsAsr', 'supportsTts', 'supportsOcr', 'active', 'updatedAt']);
+      allow delete: if isValidId(languageId) && isAdmin();
+    }
+
+    // Datasets
+    match /datasets/{datasetId} {
+      allow get: if isValidId(datasetId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(datasetId) && isVerified() && isValidDataset(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(datasetId) && isVerified() && isValidDataset(incoming())
+        && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'language', 'description', 'targetLanguage', 'recordCount', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(datasetId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    // Dataset Records
+    match /dataset_records/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(recordId) && isVerified() && isValidDatasetRecord(incoming())
+        && incoming().ownerId == request.auth.uid
+        && exists(/databases/$(database)/documents/datasets/$(incoming().datasetId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) && isVerified() && isValidDatasetRecord(incoming())
+        && incoming().id == existing().id && incoming().datasetId == existing().datasetId && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['domain', 'qualityStatus', 'payload', 'targetLanguage', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(recordId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    // Dataset Versions
+    match /dataset_versions/{versionId} {
+      allow get: if isValidId(versionId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().actorId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(versionId) && isVerified() && isValidDatasetVersion(incoming())
+        && incoming().actorId == request.auth.uid
+        && exists(/databases/$(database)/documents/datasets/$(incoming().datasetId))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(versionId) && isAdmin();
+    }
+
+    // Projects
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(projectId) && isAdmin() && isValidProject(incoming())
+        && incoming().ownerId == request.auth.uid
+        && exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId))
+        && exists(/databases/$(database)/documents/datasets/$(incoming().datasetId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId) && isAdmin() && isValidProject(incoming())
+        && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'taskCount', 'annotatorIds', 'reviewerIds', 'supercheckerIds', 'targetLanguage', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(projectId) && isAdmin();
+    }
+
+    // Tasks
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (
+        existing().assignedTo == request.auth.uid ||
+        existing().reviewerId == request.auth.uid ||
+        existing().supercheckerId == request.auth.uid ||
+        existing().ownerId == request.auth.uid ||
+        existing().isShared == true
+      ));
+      allow create: if isValidId(taskId) && isAdmin() && isValidTask(incoming())
+        && incoming().ownerId == request.auth.uid
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && exists(/databases/$(database)/documents/dataset_records/$(incoming().recordId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId) && isVerified() && isValidTask(incoming())
+        && incoming().id == existing().id && incoming().projectId == existing().projectId
+        && incoming().datasetId == existing().datasetId && incoming().recordId == existing().recordId
+        && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin full workflow management
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedTo', 'reviewerId', 'supercheckerId', 'draftData', 'submittedData', 'reviewData', 'supercheckData', 'revisionCount', 'isShared', 'updatedAt']))
+          // Terminal lock for non-admins
+          || (
+            !(existing().status in ['Approved', 'Rejected']) && (
+              // Annotator pull pending task
+              (existing().status == 'Pending' && incoming().status == 'Assigned' && incoming().assignedTo == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedTo', 'updatedAt']))
+              // Annotator save draft or submit
+              || (existing().assignedTo == request.auth.uid && incoming().status in ['Assigned', 'In Progress', 'Submitted'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'draftData', 'submittedData', 'updatedAt']))
+              // Reviewer review action
+              || (isReviewerOrAdmin() && existing().status in ['Submitted', 'Under Review'] && incoming().status in ['Under Review', 'Revision Required', 'Approved', 'Rejected'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerId', 'reviewData', 'revisionCount', 'updatedAt']))
+              // Superchecker final decision
+              || (isSupercheckerOrAdmin() && existing().status == 'Under Review' && incoming().status in ['Approved', 'Rejected'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'supercheckerId', 'supercheckData', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isValidId(taskId) && isAdmin();
+    }
+
+    // Annotations
+    match /annotations/{annotationId} {
+      allow get: if isValidId(annotationId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().authorId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(annotationId) && isVerified() && isValidAnnotation(incoming())
+        && incoming().authorId == request.auth.uid
+        && exists(/databases/$(database)/documents/tasks/$(incoming().taskId))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(annotationId) && isVerified() && isValidAnnotation(incoming())
+        && incoming().id == existing().id && incoming().taskId == existing().taskId && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && (isAdmin() || (existing().authorId == request.auth.uid && existing().status != 'Approved'))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'version', 'updatedAt']);
+      allow delete: if isValidId(annotationId) && isAdmin();
+    }
+
+    // Reviews
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().reviewerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(reviewId) && isReviewerOrAdmin() && isValidReview(incoming())
+        && incoming().reviewerId == request.auth.uid
+        && exists(/databases/$(database)/documents/tasks/$(incoming().taskId))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // Superchecks
+    match /superchecks/{supercheckId} {
+      allow get: if isValidId(supercheckId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().supercheckerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(supercheckId) && isSupercheckerOrAdmin() && isValidSupercheck(incoming())
+        && incoming().supercheckerId == request.auth.uid
+        && exists(/databases/$(database)/documents/tasks/$(incoming().taskId))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(supercheckId) && isAdmin();
+    }
+
+    // Processing Jobs
+    match /processing_jobs/{jobId} {
+      allow get: if isValidId(jobId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(jobId) && isVerified() && isValidProcessingJob(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(jobId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+    }
+
+    // File Metadata
+    match /files/{fileId} {
+      allow get: if isValidId(fileId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().uploadedBy == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(fileId) && isVerified() && isValidFile(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(fileId) && isVerified() && isValidFile(incoming())
+        && incoming().id == existing().id && incoming().uploadedBy == existing().uploadedBy && incoming().createdAt == existing().createdAt
+        && (isAdmin() || existing().uploadedBy == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['datasetId', 'isShared']);
+      allow delete: if isValidId(fileId) && (isAdmin() || (isVerified() && existing().uploadedBy == request.auth.uid));
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(notificationId) && isVerified() && isValidNotification(incoming())
+        && (incoming().userId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) && isVerified() && isValidNotification(incoming())
+        && existing().userId == request.auth.uid && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notificationId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+    }
+
+    // Audit Logs
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().actorId == request.auth.uid || isAdmin());
+      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().actorId == request.auth.uid);
+      allow create: if isValidId(logId) && isVerified() && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Platform Settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isSignedIn() && existing().maxTranslationChars is int;
+      allow create: if isValidId(settingId) && isAdmin() && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming())
+        && incoming().id == existing().id && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ocrMaxSizeMb', 'videoMaxSizeMb', 'maxTranslationChars', 'domainOptions', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Dictionary Entries
+    match /dictionary_entries/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(entryId) && isVerified() && isValidDictionaryEntry(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId) && isVerified() && isValidDictionaryEntry(incoming())
+        && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['word', 'language', 'targetLanguage', 'partOfSpeech', 'meaning', 'translation', 'exampleSentence', 'domain', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(entryId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    // Saved Phrases (Per-user private phrasebook)
+    match /saved_phrases/{phraseId} {
+      allow get: if isValidId(phraseId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(phraseId) && isVerified() && isValidSavedPhrase(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(phraseId) && isVerified() && isValidSavedPhrase(incoming())
+        && incoming().id == existing().id && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && (isAdmin() || existing().userId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sourceLanguage', 'targetLanguage', 'sourceText', 'translatedText', 'category', 'notes', 'updatedAt']);
+      allow delete: if isValidId(phraseId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+    }
+
+    // Language Resources (Learn Primers & Preserve Archive)
+    match /language_resources/{resourceId} {
+      allow get: if isValidId(resourceId) && isSignedIn();
+      allow list: if isBootstrapAdmin() || (isSignedIn() && (existing().ownerId == request.auth.uid || existing().isShared == true));
+      allow create: if isValidId(resourceId) && isVerified() && isValidLanguageResource(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(resourceId) && isVerified() && isValidLanguageResource(incoming())
+        && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'language', 'script', 'content', 'translation', 'mediaUrl', 'authorName', 'isShared', 'updatedAt']);
+      allow delete: if isValidId(resourceId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    // Jago AI Assistant Messages (Per-user chat history)
+    match /jago_messages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(messageId) && isVerified() && isValidJagoMessage(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (isAdmin() || (isVerified() && existing().userId == request.auth.uid));
+    }
+  }
+}

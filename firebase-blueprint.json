@@ -1,0 +1,505 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated platform user with role-based access control and PII stored privately.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 256 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Administrator", "Annotator", "Reviewer", "Superchecker"] },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "preferredLanguage": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "createdAt", "updatedAt"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Non-PII collaborator lookup entry for assigning tasks and projects.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Administrator", "Annotator", "Reviewer", "Superchecker"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "active", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Top-level tribal linguistic research organization.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Operational workspace grouping datasets, projects, and domain taxonomies.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "organizationId", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "Language": {
+      "title": "Language",
+      "description": "Centralized language registry entry with script and tool capability flags.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "englishName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nativeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isoCode": { "type": "string", "maxLength": 16 },
+        "script": { "type": "string", "maxLength": 64 },
+        "supportsTranslation": { "type": "boolean" },
+        "supportsAsr": { "type": "boolean" },
+        "supportsTts": { "type": "boolean" },
+        "supportsOcr": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "englishName", "nativeName", "isoCode", "script", "supportsTranslation", "supportsAsr", "supportsTts", "supportsOcr", "active", "createdAt", "updatedAt"]
+    },
+    "Dataset": {
+      "title": "Dataset",
+      "description": "Shoonya-typed dataset container.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "datasetType": { "type": "string", "enum": ["SentenceText", "TranslationPair", "OCRDocument", "BlockText", "Conversation", "SpeechConversation"] },
+        "language": { "type": "string", "maxLength": 64 },
+        "targetLanguage": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "recordCount": { "type": "integer" },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "datasetType", "language", "recordCount", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "DatasetRecord": {
+      "title": "DatasetRecord",
+      "description": "Individual record belonging to one of the six Shoonya dataset schemas.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "datasetId": { "type": "string", "maxLength": 128 },
+        "datasetType": { "type": "string", "enum": ["SentenceText", "TranslationPair", "OCRDocument", "BlockText", "Conversation", "SpeechConversation"] },
+        "language": { "type": "string", "maxLength": 64 },
+        "targetLanguage": { "type": "string", "maxLength": 64 },
+        "domain": { "type": "string", "maxLength": 80 },
+        "qualityStatus": { "type": "string", "maxLength": 64 },
+        "payload": { "type": "object" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "datasetId", "datasetType", "language", "payload", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Annotation project linking a dataset, annotation tool type, languages, and assigned team.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "datasetId": { "type": "string", "maxLength": 128 },
+        "annotationType": { "type": "string", "maxLength": 100 },
+        "sourceLanguage": { "type": "string", "maxLength": 64 },
+        "targetLanguage": { "type": "string", "maxLength": 64 },
+        "taskCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Draft", "Published", "Archived"] },
+        "annotatorIds": { "type": "array" },
+        "reviewerIds": { "type": "array" },
+        "supercheckerIds": { "type": "array" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "workspaceId", "datasetId", "annotationType", "sourceLanguage", "taskCount", "status", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Annotation workflow task progressing through Annotator, Reviewer, and Superchecker stages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "datasetId": { "type": "string", "maxLength": 128 },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "annotationType": { "type": "string", "maxLength": 100 },
+        "sourceLanguage": { "type": "string", "maxLength": 64 },
+        "targetLanguage": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Pending", "Assigned", "In Progress", "Submitted", "Under Review", "Revision Required", "Approved", "Rejected"] },
+        "assignedTo": { "type": "string", "maxLength": 128 },
+        "reviewerId": { "type": "string", "maxLength": 128 },
+        "supercheckerId": { "type": "string", "maxLength": 128 },
+        "draftData": { "type": "object" },
+        "submittedData": { "type": "object" },
+        "reviewData": { "type": "object" },
+        "supercheckData": { "type": "object" },
+        "revisionCount": { "type": "integer" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "datasetId", "recordId", "annotationType", "sourceLanguage", "status", "revisionCount", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "Annotation": {
+      "title": "Annotation",
+      "description": "Versioned annotation submission created by an annotator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "recordId": { "type": "string", "maxLength": 128 },
+        "annotationType": { "type": "string", "maxLength": 100 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "version": { "type": "integer" },
+        "payload": { "type": "object" },
+        "status": { "type": "string", "enum": ["Draft", "Submitted", "Approved", "Rejected", "Revision Required"] },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "projectId", "recordId", "annotationType", "authorId", "version", "payload", "status", "isShared", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Reviewer verification record with decision, rating, and comments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "annotationId": { "type": "string", "maxLength": 128 },
+        "reviewerId": { "type": "string", "maxLength": 128 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "decision": { "type": "string", "enum": ["Approved", "Rejected", "Revision Required"] },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "finalRating": { "type": "integer" },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "projectId", "reviewerId", "decision", "isShared", "createdAt"]
+    },
+    "Supercheck": {
+      "title": "Supercheck",
+      "description": "Final Superchecker quality verification decision.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "supercheckerId": { "type": "string", "maxLength": 128 },
+        "supercheckerName": { "type": "string", "maxLength": 120 },
+        "decision": { "type": "string", "enum": ["Approved", "Rejected"] },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "projectId", "supercheckerId", "decision", "isShared", "createdAt"]
+    },
+    "ProcessingJob": {
+      "title": "ProcessingJob",
+      "description": "Adivaani language-processing job record storing inputs, outputs, and execution status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "toolType": { "type": "string", "enum": ["text-to-text", "ocr", "speech-to-text", "speech-to-speech", "text-to-speech", "video-subtitle", "transliteration"] },
+        "userId": { "type": "string", "maxLength": 128 },
+        "sourceLanguage": { "type": "string", "maxLength": 64 },
+        "targetLanguage": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Completed", "Failed"] },
+        "inputSummary": { "type": "string", "maxLength": 5000 },
+        "outputSummary": { "type": "string", "maxLength": 10000 },
+        "resultPayload": { "type": "object" },
+        "fileId": { "type": "string", "maxLength": 128 },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "toolType", "userId", "sourceLanguage", "status", "createdAt"]
+    },
+    "FileMetadata": {
+      "title": "FileMetadata",
+      "description": "Metadata for uploaded images, PDFs, ZIPs, audio, and video assets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "originalName": { "type": "string", "maxLength": 255 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "category": { "type": "string", "enum": ["image", "pdf", "zip", "audio", "video", "other"] },
+        "storageKey": { "type": "string", "maxLength": 255 },
+        "downloadUrl": { "type": "string", "maxLength": 512 },
+        "datasetId": { "type": "string", "maxLength": 128 },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "originalName", "mimeType", "sizeBytes", "category", "storageKey", "downloadUrl", "uploadedBy", "isShared", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification for task assignments, reviews, and processing events.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 64 },
+        "read": { "type": "boolean" },
+        "linkPath": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "message", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit log entry tracking platform actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "maxLength": 120 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorRole", "action", "entityType", "entityId", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Configurable upload limits, translation character caps, and annotation domain lists.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "ocrMaxSizeMb": { "type": "integer" },
+        "videoMaxSizeMb": { "type": "integer" },
+        "maxTranslationChars": { "type": "integer" },
+        "domainOptions": { "type": "array" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ocrMaxSizeMb", "videoMaxSizeMb", "maxTranslationChars", "domainOptions", "updatedAt"]
+    },
+    "DictionaryEntry": {
+      "title": "DictionaryEntry",
+      "description": "Tribal and regional lexicon entry with meanings, translations, POS, and usage examples.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "word": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "language": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetLanguage": { "type": "string", "maxLength": 64 },
+        "partOfSpeech": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "meaning": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "translation": { "type": "string", "maxLength": 1000 },
+        "exampleSentence": { "type": "string", "maxLength": 1000 },
+        "domain": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "word", "language", "partOfSpeech", "meaning", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "SavedPhrase": {
+      "title": "SavedPhrase",
+      "description": "User-saved translation pair or phrasebook entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "sourceLanguage": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetLanguage": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "sourceText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "translatedText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "category": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "sourceLanguage", "targetLanguage", "sourceText", "translatedText", "createdAt", "updatedAt"]
+    },
+    "LanguageResource": {
+      "title": "LanguageResource",
+      "description": "Community preservation archive entry or learning primer (primers, folklore, songs, proverbs, grammar).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["primer", "folklore", "song", "proverb", "grammar", "other"] },
+        "language": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "script": { "type": "string", "maxLength": 64 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "translation": { "type": "string", "maxLength": 5000 },
+        "mediaUrl": { "type": "string", "maxLength": 512 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "language", "content", "ownerId", "isShared", "createdAt", "updatedAt"]
+    },
+    "JagoMessage": {
+      "title": "JagoMessage",
+      "description": "Persisted conversational turn in the Jago AI Assistant workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "language": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionId", "userId", "language", "role", "text", "createdAt"]
+    },
+    "DatasetVersion": {
+      "title": "DatasetVersion",
+      "description": "Immutable dataset revision snapshot recording bulk imports, metadata updates, and record edits.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "datasetId": { "type": "string", "maxLength": 128 },
+        "versionNumber": { "type": "integer" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "recordCount": { "type": "integer" },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "isShared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "datasetId", "versionNumber", "summary", "recordCount", "actorId", "isShared", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user account profiles with PII and role assignment."
+    },
+    "/user_directory/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Non-PII team member directory for task and project assignment."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Organizations managing linguistic workspaces."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspaces grouping projects and datasets."
+    },
+    "/languages/{languageId}": {
+      "schema": { "$ref": "#/entities/Language" },
+      "description": "Centralized tribal and Indian language registry."
+    },
+    "/datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/Dataset" },
+      "description": "Dataset metadata containers across 6 Shoonya types."
+    },
+    "/dataset_records/{recordId}": {
+      "schema": { "$ref": "#/entities/DatasetRecord" },
+      "description": "Normalized records belonging to datasets."
+    },
+    "/dataset_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/DatasetVersion" },
+      "description": "Dataset version history snapshots."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Annotation projects linking datasets, workflows, and team roles."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Workflow tasks progressing through annotation, review, and supercheck."
+    },
+    "/annotations/{annotationId}": {
+      "schema": { "$ref": "#/entities/Annotation" },
+      "description": "Versioned annotation submissions."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Reviewer decisions and comments."
+    },
+    "/superchecks/{supercheckId}": {
+      "schema": { "$ref": "#/entities/Supercheck" },
+      "description": "Superchecker final verifications."
+    },
+    "/processing_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/ProcessingJob" },
+      "description": "Language processing job history."
+    },
+    "/files/{fileId}": {
+      "schema": { "$ref": "#/entities/FileMetadata" },
+      "description": "Uploaded file metadata records."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Per-user notifications."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Platform audit logs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Configurable platform limits and domain taxonomies."
+    },
+    "/dictionary_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/DictionaryEntry" },
+      "description": "Tribal and regional dictionary lexicon entries."
+    },
+    "/saved_phrases/{phraseId}": {
+      "schema": { "$ref": "#/entities/SavedPhrase" },
+      "description": "User-saved phrases and translation pairs."
+    },
+    "/language_resources/{resourceId}": {
+      "schema": { "$ref": "#/entities/LanguageResource" },
+      "description": "Language learning primers and community preservation resources."
+    },
+    "/jago_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/JagoMessage" },
+      "description": "Jago AI Assistant multi-turn conversation messages."
+    }
+  }
+}

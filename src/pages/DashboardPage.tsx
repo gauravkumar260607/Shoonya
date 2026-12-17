@@ -89,6 +89,7 @@ export const DashboardPage: React.FC = () => {
     if (!firebaseUser) return;
     setSyncingDemo(true);
     setSyncMessage(null);
+    setDashError(null);
     try {
       await seedPlatformIfEmpty(firebaseUser.uid, profile?.displayName || 'Admin', true);
       await refreshSharedData();

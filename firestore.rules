@@ -552,7 +552,7 @@ service cloud.firestore {
     // Languages
     match /languages/{languageId} {
       allow get: if isValidId(languageId) && isSignedIn();
-      allow list: if isSignedIn() && existing().active is bool;
+      allow list: if isAdmin() || (isSignedIn() && existing().active is bool);
       allow create: if isValidId(languageId) && isAdmin() && isValidLanguage(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(languageId) && isAdmin() && isValidLanguage(incoming())
@@ -701,7 +701,7 @@ service cloud.firestore {
 
     // Processing Jobs
     match /processing_jobs/{jobId} {
-      allow get: if isValidId(jobId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(jobId) && isSignedIn() && (isAdmin() || resource == null || existing().userId == request.auth.uid);
       allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
       allow create: if isValidId(jobId) && isVerified() && isValidProcessingJob(incoming())
         && incoming().userId == request.auth.uid
@@ -726,7 +726,7 @@ service cloud.firestore {
 
     // Notifications
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(notificationId) && isSignedIn() && (isAdmin() || resource == null || existing().userId == request.auth.uid);
       allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
       allow create: if isValidId(notificationId) && isVerified() && isValidNotification(incoming())
         && (incoming().userId == request.auth.uid || isAdmin())
@@ -740,7 +740,7 @@ service cloud.firestore {
 
     // Audit Logs
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && isSignedIn() && (existing().actorId == request.auth.uid || isAdmin());
+      allow get: if isValidId(logId) && isSignedIn() && (isAdmin() || resource == null || existing().actorId == request.auth.uid);
       allow list: if isBootstrapAdmin() || (isSignedIn() && existing().actorId == request.auth.uid);
       allow create: if isValidId(logId) && isVerified() && isValidAuditLog(incoming())
         && incoming().actorId == request.auth.uid
@@ -778,7 +778,7 @@ service cloud.firestore {
 
     // Saved Phrases (Per-user private phrasebook)
     match /saved_phrases/{phraseId} {
-      allow get: if isValidId(phraseId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(phraseId) && isSignedIn() && (isAdmin() || resource == null || existing().userId == request.auth.uid);
       allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
       allow create: if isValidId(phraseId) && isVerified() && isValidSavedPhrase(incoming())
         && incoming().userId == request.auth.uid
@@ -808,7 +808,7 @@ service cloud.firestore {
 
     // Jago AI Assistant Messages (Per-user chat history)
     match /jago_messages/{messageId} {
-      allow get: if isValidId(messageId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(messageId) && isSignedIn() && (isAdmin() || resource == null || existing().userId == request.auth.uid);
       allow list: if isBootstrapAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
       allow create: if isValidId(messageId) && isVerified() && isValidJagoMessage(incoming())
         && incoming().userId == request.auth.uid

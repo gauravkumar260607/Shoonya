@@ -1,6 +1,16 @@
-import { doc, getDoc, getDocs, collection, setDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  getDocs,
+  collection,
+  query,
+  where,
+  setDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
 import { db } from './firebase.ts';
 import { isEffectiveSupabaseBackend, supabase } from './supabase.ts';
+import { handleFirestoreError, OperationType } from './firestoreError.ts';
 import { DEFAULT_DOMAIN_OPTIONS } from '../types/platform.ts';
 
 let seedingPromise: Promise<void> | null = null;
@@ -43,9 +53,18 @@ async function ensureDoc(col: string, id: string, data: Record<string, unknown>)
   }
 
   const ref = doc(db, col, id);
-  const snap = await getDoc(ref);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `${col}/${id}`);
+  }
   if (!snap.exists()) {
-    await setDoc(ref, data);
+    try {
+      await setDoc(ref, data);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `${col}/${id}`);
+    }
   }
 }
 
@@ -116,8 +135,14 @@ export async function seedPlatformIfEmpty(
       }
       langsEmpty = !data || data.length === 0;
     } else {
-      const existingLangs = await getDocs(collection(db, 'languages'));
-      langsEmpty = existingLangs.empty;
+      try {
+        const existingLangs = await getDocs(
+          query(collection(db, 'languages'), where('active', 'in', [true, false]))
+        );
+        langsEmpty = existingLangs.empty;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, 'languages');
+      }
     }
     if (langsEmpty || forceBackfill) {
       const languages = [

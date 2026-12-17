@@ -917,12 +917,12 @@ TO authenticated;
 -- 8. Supabase Storage Bucket & Policies (adivaani-media)
 -- ============================================================================
 
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('adivaani-media', 'adivaani-media', FALSE)
-ON CONFLICT (id) DO NOTHING;
-
 DO $$
 BEGIN
+  INSERT INTO storage.buckets (id, name, public)
+  VALUES ('adivaani-media', 'adivaani-media', FALSE)
+  ON CONFLICT (id) DO NOTHING;
+
   DROP POLICY IF EXISTS adivaani_media_read ON storage.objects;
   CREATE POLICY adivaani_media_read ON storage.objects FOR SELECT TO authenticated
     USING (bucket_id = 'adivaani-media');
@@ -938,3 +938,5 @@ EXCEPTION
   WHEN insufficient_privilege THEN
     NULL;
 END $$;
+
+NOTIFY pgrst, 'reload schema';

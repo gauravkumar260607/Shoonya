@@ -77,6 +77,20 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'adivaani-shoonya-api' });
 });
 
+// Serve the idempotent Supabase migration SQL so users can copy it into Supabase SQL Editor
+app.get('/api/supabase/setup-sql', async (_req, res) => {
+  try {
+    const sqlPath = path.resolve(process.cwd(), 'supabase/migrations/202612150001_initial_schema.sql');
+    const sql = await fs.promises.readFile(sqlPath, 'utf8');
+    const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+    const match = sbUrl.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+    res.json({ sql, projectRef: match ? match[1] : null });
+  } catch (err) {
+    console.error('Failed to read Supabase setup SQL:', err);
+    res.status(500).json({ error: 'Unable to load Supabase migration SQL.' });
+  }
+});
+
 // Verify Firebase Google ID token and bridge to a Supabase session when SUPABASE_SERVICE_ROLE_KEY is set
 app.post('/api/auth/supabase-bridge', async (req: Request, res: Response) => {
   try {

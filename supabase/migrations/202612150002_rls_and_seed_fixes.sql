@@ -346,3 +346,5 @@ GRANT EXECUTE ON FUNCTION
   public.is_superchecker_or_admin(),
   public.adjust_dataset_record_count(TEXT, INTEGER)
 TO authenticated;
+
+NOTIFY pgrst, 'reload schema';

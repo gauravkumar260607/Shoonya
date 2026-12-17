@@ -35,8 +35,10 @@ interface AuthContextValue {
   previewRole: UserRole | null;
   loading: boolean;
   authError: string | null;
+  supabaseSchemaMissing: boolean;
   oauthRedirectUrl: string | null;
   clearAuthError: () => void;
+  retryAuthInit: () => Promise<void>;
   isSupabaseMode: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -64,6 +66,17 @@ const DEFAULT_SETTINGS: PlatformSettings = {
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function isSupabaseSchemaMissingError(err: unknown): boolean {
+  const lower = formatErrorMessage(err, '').toLowerCase();
+  return (
+    lower.includes('public.users') ||
+    lower.includes('schema cache') ||
+    lower.includes('pgrst205') ||
+    lower.includes('42p01') ||
+    (lower.includes('relation') && lower.includes('does not exist'))
+  );
+}
 
 function formatAuthError(err: unknown, fallback = 'Authentication failed. Please try again.'): string {
   const code =
@@ -102,8 +115,8 @@ function formatAuthError(err: unknown, fallback = 'Authentication failed. Please
   if (lower.includes('email not confirmed')) {
     return 'Please confirm your email address using the verification link sent to your inbox before signing in.';
   }
-  if (lower.includes('public.users') || lower.includes('schema cache')) {
-    return 'Supabase database tables are not initialized yet. Run supabase/migrations/202612150001_initial_schema.sql in your Supabase SQL Editor, then sign in again.';
+  if (isSupabaseSchemaMissingError(err)) {
+    return 'Supabase database tables are not initialized yet. Copy and run the setup SQL in your Supabase SQL Editor, then click Retry below.';
   }
   return msg;
 }
@@ -114,8 +127,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [supabaseSchemaMissing, setSupabaseSchemaMissing] = useState(false);
   const [oauthRedirectUrl, setOauthRedirectUrl] = useState<string | null>(null);
-  const clearAuthError = useCallback(() => setAuthError(null), []);
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+    setSupabaseSchemaMissing(false);
+  }, []);
 
   const [languages, setLanguages] = useState<LanguageEntry[]>([]);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
@@ -187,6 +204,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const task = (async () => {
         try {
           setAuthError(null);
+          setSupabaseSchemaMissing(false);
           setOauthRedirectUrl(null);
 
           const isBootstrapAdmin =
@@ -214,8 +232,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           await refreshSharedData();
         } catch (err) {
-          console.error('Auth initialization error:', err);
+          const schemaMissing = isSupabaseSchemaMissingError(err);
+          if (schemaMissing) {
+            console.warn('Supabase schema not initialized yet (public.users missing). Showing setup guide.');
+          } else {
+            console.error('Auth initialization error:', err);
+          }
           setProfile(null);
+          setSupabaseSchemaMissing(schemaMissing);
           setAuthError(formatAuthError(err, 'Failed to initialize your workspace profile.'));
         } finally {
           if (hydratingKeyRef.current === key) {
@@ -232,6 +256,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [refreshSharedData]
   );
+
+  const retryAuthInit = useCallback(async () => {
+    if (isSupabaseBackendActive && supabase && sessionStorage.getItem(FALLBACK_SESSION_KEY) !== '1') {
+      const { data } = await supabase.auth.getSession();
+      const u = data.session?.user;
+      if (u) {
+        const meta = (u.user_metadata || {}) as Record<string, unknown>;
+        const name =
+          typeof meta.full_name === 'string'
+            ? meta.full_name
+            : typeof meta.name === 'string'
+              ? meta.name
+              : u.email?.split('@')[0] || 'Linguist';
+        await hydrateUserSession({
+          uid: u.id,
+          email: u.email || null,
+          displayName: name,
+          emailVerified: Boolean(u.email_confirmed_at || u.confirmed_at),
+        });
+        return;
+      }
+    }
+    if (firebaseUser) {
+      await hydrateUserSession(firebaseUser);
+    }
+  }, [firebaseUser, hydrateUserSession]);
 
   const FALLBACK_SESSION_KEY = 'adivaani_firebase_fallback';
 
@@ -273,18 +323,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       };
 
-      supabase.auth.getSession().then(({ data }) => {
-        const u = data.session?.user;
-        if (u) {
-          sessionStorage.removeItem(FALLBACK_SESSION_KEY);
-          setRuntimeBackendOverride(null);
-          hydrateUserSession(mapSupabaseUser(u));
-          return;
-        }
-        if (sessionStorage.getItem(FALLBACK_SESSION_KEY) !== '1') {
-          hydrateUserSession(null);
-        }
-      });
+      if (sessionStorage.getItem(FALLBACK_SESSION_KEY) !== '1') {
+        supabase.auth.getSession().then(({ data }) => {
+          const u = data.session?.user;
+          if (u) {
+            sessionStorage.removeItem(FALLBACK_SESSION_KEY);
+            setRuntimeBackendOverride(null);
+            hydrateUserSession(mapSupabaseUser(u));
+            return;
+          }
+          if (sessionStorage.getItem(FALLBACK_SESSION_KEY) !== '1') {
+            hydrateUserSession(null);
+          }
+        });
+      }
 
       const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
         const u = session?.user;
@@ -413,6 +465,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
           sessionStorage.setItem(FALLBACK_SESSION_KEY, '1');
           setRuntimeBackendOverride('firebase');
+          setSupabaseSchemaMissing(false);
+          await supabase.auth.signOut().catch(() => {});
           await testConnection();
           await hydrateUserSession({
             uid: cred.user.uid,
@@ -490,6 +544,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setFirebaseUser(null);
     setProfile(null);
     setPreviewRole(null);
+    setAuthError(null);
+    setSupabaseSchemaMissing(false);
   };
 
   const effectiveRole: UserRole =
@@ -505,8 +561,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setPreviewRole,
         loading,
         authError,
+        supabaseSchemaMissing,
         oauthRedirectUrl,
         clearAuthError,
+        retryAuthInit,
         isSupabaseMode: isSupabaseBackendActive,
         signInWithGoogle,
         signInWithEmail,

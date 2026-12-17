@@ -15,6 +15,9 @@ export const isSupabaseConfigured = Boolean(
     !supabaseKey.includes('YOUR_SUPABASE')
 );
 
+const projectRefMatch = supabaseUrl.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+export const supabaseProjectRef: string | null = projectRefMatch ? projectRefMatch[1] : null;
+
 export const isSupabaseBackendActive =
   isSupabaseConfigured && import.meta.env.VITE_DATA_BACKEND === 'supabase';
 

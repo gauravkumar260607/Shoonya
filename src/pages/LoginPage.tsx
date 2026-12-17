@@ -1,15 +1,31 @@
-import React, { useState } from 'react';
-import { Languages, ShieldCheck, AudioLines, FileText, ArrowRight, ExternalLink, LogOut } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import {
+  Languages,
+  ShieldCheck,
+  AudioLines,
+  FileText,
+  ArrowRight,
+  ExternalLink,
+  LogOut,
+  Copy,
+  Check,
+  RefreshCw,
+  Download,
+  Code2,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { supabaseProjectRef } from '../lib/supabase.ts';
 
 export const LoginPage: React.FC = () => {
   const {
     signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
+    retryAuthInit,
     logout,
     firebaseUser,
     authError,
+    supabaseSchemaMissing,
     oauthRedirectUrl,
     isSupabaseMode,
   } = useAuth();
@@ -19,6 +35,113 @@ export const LoginPage: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [googlePending, setGooglePending] = useState(false);
+  const [setupSql, setSetupSql] = useState<string>('');
+  const [loadingSql, setLoadingSql] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
+  const [showSqlPreview, setShowSqlPreview] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [resolvedProjectRef, setResolvedProjectRef] = useState<string | null>(supabaseProjectRef);
+
+  useEffect(() => {
+    if (!supabaseSchemaMissing || setupSql) return;
+    let active = true;
+    setLoadingSql(true);
+    fetch('/api/supabase/setup-sql')
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Failed to load SQL'))))
+      .then((data: { sql: string; projectRef?: string | null }) => {
+        if (!active) return;
+        setSetupSql(data.sql || '');
+        if (data.projectRef) setResolvedProjectRef(data.projectRef);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingSql(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [supabaseSchemaMissing, setupSql]);
+
+  const copyViaFallback = (text: string): boolean => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopySetupSql = async () => {
+    let sqlText = setupSql;
+    if (!sqlText) {
+      setLoadingSql(true);
+      try {
+        const res = await fetch('/api/supabase/setup-sql');
+        if (res.ok) {
+          const data = (await res.json()) as { sql: string; projectRef?: string | null };
+          sqlText = data.sql || '';
+          setSetupSql(sqlText);
+          if (data.projectRef) setResolvedProjectRef(data.projectRef);
+        }
+      } finally {
+        setLoadingSql(false);
+      }
+    }
+    if (!sqlText) return;
+
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(sqlText);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      ok = copyViaFallback(sqlText);
+    }
+    if (ok) {
+      setCopiedSql(true);
+      window.setTimeout(() => setCopiedSql(false), 3000);
+    } else {
+      setShowSqlPreview(true);
+    }
+  };
+
+  const handleDownloadSql = () => {
+    if (!setupSql) return;
+    const blob = new Blob([setupSql], { type: 'text/sql;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'adivaani_supabase_setup.sql';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRetryInit = async () => {
+    setRetrying(true);
+    try {
+      await retryAuthInit();
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const sqlEditorUrl = resolvedProjectRef
+    ? `https://supabase.com/dashboard/project/${resolvedProjectRef}/sql/new`
+    : 'https://supabase.com/dashboard';
 
   const handleGoogleSignIn = async () => {
     if (googlePending) return;
@@ -125,17 +248,85 @@ export const LoginPage: React.FC = () => {
           </div>
 
           {authError && (
-            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300 space-y-2">
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300 space-y-2.5">
               <p>{authError}</p>
+              {supabaseSchemaMissing && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopySetupSql}
+                      disabled={loadingSql}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-red-700 hover:bg-red-800 text-white font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedSql ? 'Copied SQL!' : loadingSql ? 'Loading SQL...' : 'Copy Setup SQL'}</span>
+                    </button>
+                    {setupSql && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadSql}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 text-red-800 dark:text-red-200 font-semibold hover:bg-red-100/60 dark:hover:bg-red-900/40 transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download .sql</span>
+                      </button>
+                    )}
+                    <a
+                      href={sqlEditorUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 text-red-800 dark:text-red-200 font-semibold hover:bg-red-100/60 dark:hover:bg-red-900/40 transition-colors"
+                    >
+                      <span>Open Supabase SQL Editor</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleRetryInit}
+                      disabled={retrying}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 text-red-800 dark:text-red-200 font-semibold hover:bg-red-100/60 dark:hover:bg-red-900/40 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
+                      <span>{retrying ? 'Checking...' : 'Retry Sign-In'}</span>
+                    </button>
+                    {setupSql && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSqlPreview((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium underline cursor-pointer"
+                      >
+                        <Code2 className="w-3 h-3" />
+                        <span>{showSqlPreview ? 'Hide SQL' : 'View SQL'}</span>
+                      </button>
+                    )}
+                  </div>
+                  {showSqlPreview && setupSql && (
+                    <textarea
+                      readOnly
+                      value={setupSql}
+                      onFocus={(e) => e.currentTarget.select()}
+                      rows={6}
+                      aria-label="Supabase setup SQL"
+                      className="w-full p-2 rounded border border-red-200 dark:border-red-800 bg-white dark:bg-slate-950 font-mono text-[11px] text-slate-800 dark:text-slate-200"
+                    />
+                  )}
+                  <p className="text-[11px] text-red-700/90 dark:text-red-300/90">
+                    Or click <strong>Continue with Google</strong> below to sign in right away using Cloud Firestore.
+                  </p>
+                </div>
+              )}
               {firebaseUser && (
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="inline-flex items-center gap-1.5 font-semibold text-red-800 dark:text-red-200 underline hover:no-underline cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Sign out ({firebaseUser.email || 'current account'})</span>
-                </button>
+                <div>
+                  <button
+                    type="button"
+                    onClick={logout}
+                    className="inline-flex items-center gap-1.5 font-semibold text-red-800 dark:text-red-200 underline hover:no-underline cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign out ({firebaseUser.email || 'current account'})</span>
+                  </button>
+                </div>
               )}
             </div>
           )}

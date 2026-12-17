@@ -463,16 +463,45 @@ export const supabaseDbService = {
       return { ...existing, displayName: nextName, role: nextRole };
     }
 
-    const role: PlatformUser['role'] = params.isBootstrapAdmin ? 'Administrator' : 'Annotator';
+    let invitedRole: PlatformUser['role'] | null = null;
+    let invitedActive = true;
+    let invitedUid: string | null = null;
+    let invitedName: string | null = null;
+
+    if (safeEmail.includes('@')) {
+      const { data: inviteRow } = await sb
+        .from('users')
+        .select('uid, role, active, display_name')
+        .ilike('email', safeEmail)
+        .neq('uid', params.uid)
+        .maybeSingle();
+      if (inviteRow) {
+        invitedUid = String(inviteRow.uid);
+        invitedRole = inviteRow.role as PlatformUser['role'];
+        invitedActive = Boolean(inviteRow.active);
+        invitedName = (inviteRow.display_name as string) || null;
+        await sb.from('user_directory').delete().eq('uid', invitedUid);
+        await sb.from('users').delete().eq('uid', invitedUid);
+      }
+    }
+
+    const role: PlatformUser['role'] = params.isBootstrapAdmin
+      ? 'Administrator'
+      : invitedRole || 'Annotator';
+    const resolvedName =
+      (params.displayName && params.displayName.trim()) ||
+      invitedName ||
+      safeDisplayName;
+
     const { data, error } = await sb
       .from('users')
       .upsert(
         {
           uid: params.uid,
           email: safeEmail,
-          display_name: safeDisplayName,
+          display_name: resolvedName.slice(0, 120) || 'Linguist',
           role,
-          active: true,
+          active: invitedActive,
         },
         { onConflict: 'uid' }
       )
@@ -491,9 +520,9 @@ export const supabaseDbService = {
     const { error: dirErr } = await sb.from('user_directory').upsert(
       {
         uid: params.uid,
-        display_name: safeDisplayName,
+        display_name: resolvedName.slice(0, 120) || 'Linguist',
         role,
-        active: true,
+        active: invitedActive,
       },
       { onConflict: 'uid' }
     );
@@ -513,11 +542,118 @@ export const supabaseDbService = {
     return unwrap(data, error, 'user_directory.select').map(mapUserDir);
   },
 
-  async updateUserRole(uid: string, role: PlatformUser['role'], active: boolean) {
+  async addDirectoryMember(params: {
+    email: string;
+    displayName?: string;
+    role: PlatformUser['role'];
+    active?: boolean;
+  }): Promise<PlatformUser> {
     const sb = client();
-    const { error } = await sb.from('users').update({ role, active }).eq('uid', uid);
-    if (error) throw new Error(error.message);
-    const { error: dErr } = await sb.from('user_directory').update({ role, active }).eq('uid', uid);
+    const safeEmail = (params.email || '').trim().toLowerCase().slice(0, 256);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const fallbackName = safeEmail.split('@')[0] || 'Linguist';
+    const hasCustomName = Boolean(params.displayName && params.displayName.trim());
+    const safeDisplayName = (params.displayName?.trim() || fallbackName).slice(0, 120) || 'Linguist';
+    const active = params.active ?? true;
+
+    const { data: existingRow, error: findErr } = await sb
+      .from('users')
+      .select('*')
+      .ilike('email', safeEmail)
+      .maybeSingle();
+    if (findErr) throw new Error(findErr.message);
+
+    if (existingRow) {
+      const existingUser = mapUser(existingRow as Record<string, unknown>);
+      const resolvedName = hasCustomName ? safeDisplayName : existingUser.displayName || safeDisplayName;
+
+      const { data: updatedUser, error: updErr } = await sb
+        .from('users')
+        .update({ display_name: resolvedName, role: params.role, active })
+        .eq('uid', existingUser.uid)
+        .select()
+        .single();
+      if (updErr) throw new Error(updErr.message);
+
+      const { error: dirErr } = await sb.from('user_directory').upsert(
+        { uid: existingUser.uid, display_name: resolvedName, role: params.role, active },
+        { onConflict: 'uid' }
+      );
+      if (dirErr) throw new Error(dirErr.message);
+
+      return mapUser(updatedUser as Record<string, unknown>);
+    }
+
+    const memberUid = makeId('member');
+    const { data: insertedUser, error: insErr } = await sb
+      .from('users')
+      .insert({
+        uid: memberUid,
+        email: safeEmail,
+        display_name: safeDisplayName,
+        role: params.role,
+        active,
+      })
+      .select()
+      .single();
+    if (insErr) throw new Error(insErr.message);
+
+    const { error: dirErr } = await sb.from('user_directory').upsert(
+      { uid: memberUid, display_name: safeDisplayName, role: params.role, active },
+      { onConflict: 'uid' }
+    );
+    if (dirErr) throw new Error(dirErr.message);
+
+    return mapUser(insertedUser as Record<string, unknown>);
+  },
+
+  async updateUserRole(
+    uid: string,
+    role: PlatformUser['role'],
+    active: boolean,
+    options?: { email?: string; displayName?: string }
+  ) {
+    const sb = client();
+    const rawEmail = options?.email?.trim().toLowerCase().slice(0, 256);
+    if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+
+    const [existingUser, dirRes] = await Promise.all([
+      this.getUser(uid),
+      sb.from('user_directory').select('*').eq('uid', uid).maybeSingle(),
+    ]);
+
+    const dirRow = dirRes.data ? mapUserDir(dirRes.data as Record<string, unknown>) : null;
+    const resolvedName =
+      options?.displayName?.trim().slice(0, 120) ||
+      dirRow?.displayName ||
+      existingUser?.displayName ||
+      (rawEmail ? rawEmail.split('@')[0] : 'Team Member');
+
+    if (existingUser) {
+      const userUpdates: Record<string, unknown> = { role, active };
+      if (options?.displayName?.trim()) userUpdates.display_name = resolvedName;
+      if (rawEmail && rawEmail !== existingUser.email.toLowerCase()) userUpdates.email = rawEmail;
+      const { error } = await sb.from('users').update(userUpdates).eq('uid', uid);
+      if (error) throw new Error(error.message);
+    } else if (rawEmail) {
+      const { error } = await sb.from('users').insert({
+        uid,
+        email: rawEmail,
+        display_name: resolvedName,
+        role,
+        active,
+      });
+      if (error) throw new Error(error.message);
+    }
+
+    const { error: dErr } = await sb.from('user_directory').upsert(
+      { uid, display_name: resolvedName, role, active },
+      { onConflict: 'uid' }
+    );
     if (dErr) throw new Error(dErr.message);
   },
 

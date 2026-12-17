@@ -1,8 +1,20 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { FolderOpen, Upload, Download, Trash2, FileText, Film, Music, Image as ImageIcon, Archive } from 'lucide-react';
+import {
+  FolderOpen,
+  Upload,
+  Download,
+  Trash2,
+  FileText,
+  Film,
+  Music,
+  Image as ImageIcon,
+  Archive,
+  Eye,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
-import { apiClient } from '../services/apiClient.ts';
+import { apiClient, buildFileDownloadUrl } from '../services/apiClient.ts';
 import { dbService } from '../services/dbService.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
 import type { FileMetadata } from '../types/platform.ts';
@@ -20,6 +32,8 @@ export const FilesPage: React.FC = () => {
   const [files, setFiles] = useState<FileMetadata[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [previewFile, setPreviewFile] = useState<FileMetadata | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FileMetadata | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -38,19 +52,29 @@ export const FilesPage: React.FC = () => {
     loadFiles();
   }, [loadFiles]);
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !firebaseUser) return;
+  const uploadSingleFile = async (file: File) => {
+    if (!firebaseUser) {
+      setErr('Please sign in to upload assets.');
+      return;
+    }
+
+    const lower = file.name.toLowerCase();
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(lower);
+    const isDoc =
+      file.type.startsWith('image/') ||
+      file.type === 'application/pdf' ||
+      /\.(png|jpg|jpeg|webp|pdf|zip)$/i.test(lower);
+
+    const maxMb = isVideo ? settings.videoMaxSizeMb || 100 : isDoc ? settings.ocrMaxSizeMb || 15 : 100;
+    if (file.size > maxMb * 1024 * 1024) {
+      setErr(`"${file.name}" exceeds the configured ${maxMb} MB limit.`);
+      return;
+    }
+
     setUploading(true);
     setErr(null);
     setMsg(null);
     try {
-      const maxMb = file.type.startsWith('video/')
-        ? settings.videoMaxSizeMb
-        : file.type.startsWith('image/') || file.type === 'application/pdf'
-          ? settings.ocrMaxSizeMb
-          : 100;
-
       const uploaded = await apiClient.uploadFile(file, maxMb);
       await dbService.createFileMetadata({
         id: uploaded.fileId,
@@ -75,14 +99,21 @@ export const FilesPage: React.FC = () => {
         details: `${uploaded.originalName} (${formatBytes(uploaded.sizeBytes)})`,
       });
 
-      setMsg(`Uploaded ${uploaded.originalName} to storage.`);
+      setMsg(`Uploaded ${uploaded.originalName} (${formatBytes(uploaded.sizeBytes)}) to storage.`);
       await loadFiles();
     } catch (e) {
       setErr(formatErrorMessage(e, 'Upload failed.'));
     } finally {
       setUploading(false);
-      e.target.value = '';
     }
+  };
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await uploadSingleFile(file);
+    }
+    e.target.value = '';
   };
 
   const handleDeleteConfirm = async () => {
@@ -140,6 +171,35 @@ export const FilesPage: React.FC = () => {
         </label>
       </div>
 
+      {/* Drag & Drop Quick Upload Bar */}
+      <label
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const dropped = e.dataTransfer.files?.[0];
+          if (dropped) {
+            void uploadSingleFile(dropped);
+          }
+        }}
+        className={`block border-2 border-dashed rounded-xl px-4 py-4 text-center cursor-pointer transition-colors ${
+          dragOver
+            ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30'
+            : 'border-slate-300 dark:border-slate-700 hover:border-blue-600 bg-white dark:bg-slate-900'
+        }`}
+      >
+        <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+          {uploading
+            ? 'Uploading file to central storage...'
+            : 'Drag & drop any document, image, PDF, ZIP, audio, or video file here to upload'}
+        </div>
+        <input type="file" className="hidden" onChange={handleUpload} disabled={uploading} />
+      </label>
+
       {/* Category Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
@@ -150,6 +210,7 @@ export const FilesPage: React.FC = () => {
             { id: 'zip', label: 'ZIP Archives' },
             { id: 'audio', label: 'Audio' },
             { id: 'video', label: 'Video' },
+            { id: 'other', label: 'Other' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -217,8 +278,16 @@ export const FilesPage: React.FC = () => {
                       <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-500">{f.mimeType}</td>
                       <td className="py-2.5 pr-4 font-mono tabular-nums">{formatBytes(f.sizeBytes)}</td>
                       <td className="py-2.5 text-right space-x-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewFile(f)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Preview</span>
+                        </button>
                         <a
-                          href={f.downloadUrl}
+                          href={buildFileDownloadUrl(f.downloadUrl, f.originalName)}
                           download={f.originalName}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium"
                         >
@@ -243,6 +312,63 @@ export const FilesPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Inline File Preview Modal */}
+      {previewFile && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">{previewFile.originalName}</div>
+                <div className="text-[11px] font-mono text-slate-500">
+                  {previewFile.mimeType} · {formatBytes(previewFile.sizeBytes)}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={buildFileDownloadUrl(previewFile.downloadUrl, previewFile.originalName)}
+                  download={previewFile.originalName}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-slate-100 dark:bg-slate-950 flex items-center justify-center max-h-[75vh]">
+              {previewFile.category === 'image' ? (
+                <img
+                  src={previewFile.downloadUrl}
+                  alt={previewFile.originalName}
+                  className="max-h-[65vh] object-contain"
+                />
+              ) : previewFile.category === 'pdf' ? (
+                <iframe
+                  title={previewFile.originalName}
+                  src={previewFile.downloadUrl}
+                  className="w-full h-[65vh] bg-white rounded border border-slate-200 dark:border-slate-800"
+                />
+              ) : previewFile.category === 'video' ? (
+                <video controls src={previewFile.downloadUrl} className="max-h-[65vh] w-full" />
+              ) : previewFile.category === 'audio' ? (
+                <audio controls src={previewFile.downloadUrl} className="w-full" />
+              ) : (
+                <div className="text-center text-xs space-y-3 py-10 text-slate-600 dark:text-slate-300">
+                  <Archive className="w-8 h-8 mx-auto text-slate-400" />
+                  <p>Inline preview is not available for {previewFile.category.toUpperCase()} files. Use Download above to inspect locally.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={!!deleteTarget}

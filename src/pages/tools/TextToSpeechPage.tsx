@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Volume2, Download, Save, Loader2, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { apiClient } from '../../services/apiClient.ts';
+import { apiClient, buildFileDownloadUrl } from '../../services/apiClient.ts';
 import { dbService, makeId } from '../../services/dbService.ts';
 import { formatErrorMessage } from '../../lib/firestoreError.ts';
+import { downloadBlob } from '../../lib/download.ts';
+import { DEFAULT_LANGUAGES } from '../../types/platform.ts';
 
 const VOICES = [
   { name: 'Kore', desc: 'Balanced clear female voice' },
@@ -15,17 +17,31 @@ const VOICES = [
 
 export const TextToSpeechPage: React.FC = () => {
   const { firebaseUser, languages } = useAuth();
-  const activeLanguages = languages.filter((l) => l.active);
+  const activeLanguages = useMemo(() => {
+    const active = languages.filter((l) => l.active);
+    return active.length > 0 ? active : DEFAULT_LANGUAGES.filter((l) => l.active);
+  }, [languages]);
 
   const [language, setLanguage] = useState('Hindi');
   const [voiceName, setVoiceName] = useState('Kore');
   const [style, setStyle] = useState('Clear, natural, respectful pronunciation');
   const [text, setText] = useState('');
   const [audioUrl, setAudioUrl] = useState('');
+  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
+  const [serverDownloadUrl, setServerDownloadUrl] = useState('');
   const [generatedFileId, setGeneratedFileId] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+      }
+    };
+  }, []);
 
   const selectedLangObj = activeLanguages.find((l) => l.englishName === language);
   const ttsSupported = selectedLangObj ? selectedLangObj.supportsTts : false;
@@ -57,33 +73,44 @@ export const TextToSpeechPage: React.FC = () => {
         byteNums[i] = byteChars.charCodeAt(i);
       }
       const blob = new Blob([byteNums], { type: 'audio/wav' });
-      setAudioUrl(URL.createObjectURL(blob));
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+      }
+      const url = URL.createObjectURL(blob);
+      blobUrlRef.current = url;
+      setAudioBlob(blob);
+      setAudioUrl(url);
+      setServerDownloadUrl(res.file.downloadUrl);
       setGeneratedFileId(res.file.fileId);
+      setSuccess('Speech audio generated and stored in File Management.');
 
       if (firebaseUser) {
-        await dbService.createFileMetadata({
-          id: res.file.fileId,
-          fileName: res.file.fileName,
-          originalName: res.file.originalName,
-          mimeType: res.file.mimeType,
-          sizeBytes: res.file.sizeBytes,
-          category: 'audio',
-          storageKey: res.file.storageKey,
-          downloadUrl: res.file.downloadUrl,
-          uploadedBy: firebaseUser.uid,
-          isShared: true,
-        });
-        await dbService.createProcessingJob({
-          id: makeId('job'),
-          toolType: 'text-to-speech',
-          userId: firebaseUser.uid,
-          sourceLanguage: language,
-          status: 'Completed',
-          inputSummary: text.slice(0, 3000),
-          outputSummary: `Synthesized WAV (${res.voiceName})`,
-          fileId: res.file.fileId,
-        });
-        setSuccess('Speech audio generated and stored in File Management.');
+        try {
+          await dbService.createFileMetadata({
+            id: res.file.fileId,
+            fileName: res.file.fileName,
+            originalName: res.file.originalName,
+            mimeType: res.file.mimeType,
+            sizeBytes: res.file.sizeBytes,
+            category: 'audio',
+            storageKey: res.file.storageKey,
+            downloadUrl: res.file.downloadUrl,
+            uploadedBy: firebaseUser.uid,
+            isShared: true,
+          });
+          await dbService.createProcessingJob({
+            id: makeId('job'),
+            toolType: 'text-to-speech',
+            userId: firebaseUser.uid,
+            sourceLanguage: language,
+            status: 'Completed',
+            inputSummary: text.slice(0, 3000),
+            outputSummary: `Synthesized WAV (${res.voiceName})`,
+            fileId: res.file.fileId,
+          });
+        } catch (dbErr) {
+          console.warn('Non-blocking TTS metadata persistence warning:', dbErr);
+        }
       }
     } catch (err) {
       setError(formatErrorMessage(err, 'TTS generation failed.'));
@@ -110,6 +137,7 @@ export const TextToSpeechPage: React.FC = () => {
               onChange={(e) => {
                 setLanguage(e.target.value);
                 setAudioUrl('');
+                setAudioBlob(null);
                 setError(null);
               }}
               className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -169,6 +197,7 @@ export const TextToSpeechPage: React.FC = () => {
                 setLanguage(s.lang);
                 setText(s.phrase);
                 setAudioUrl('');
+                setAudioBlob(null);
                 setError(null);
               }}
               className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
@@ -213,14 +242,21 @@ export const TextToSpeechPage: React.FC = () => {
 
           {audioUrl && (
             <div className="flex items-center gap-3">
-              <a
-                href={audioUrl}
-                download={`tts_${language}_${voiceName}.wav`}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              <button
+                type="button"
+                onClick={() => {
+                  const filename = `tts_${language}_${voiceName}.wav`;
+                  if (audioBlob) {
+                    downloadBlob(audioBlob, filename);
+                  } else if (serverDownloadUrl) {
+                    window.location.assign(buildFileDownloadUrl(serverDownloadUrl, filename));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download WAV</span>
-              </a>
+              </button>
               <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400 font-mono">
                 <Save className="w-3.5 h-3.5" />
                 Saved ({generatedFileId})

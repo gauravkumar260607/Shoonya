@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Building2, FolderTree, Users, Shield, Plus, CheckCircle2 } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { Building2, FolderTree, Users, Shield, Plus, CheckCircle2, UserPlus, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { dbService, makeId } from '../services/dbService.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
@@ -60,15 +60,23 @@ const ROLE_MATRIX: Array<{
 ];
 
 export const UsersPage: React.FC = () => {
-  const { firebaseUser, profile, effectiveRole } = useAuth();
+  const { firebaseUser, profile, effectiveRole, previewRole, setPreviewRole, refreshSharedData } = useAuth();
   const isAdmin = effectiveRole === 'Administrator';
-  const isBootstrapAdmin =
-    firebaseUser?.email?.toLowerCase() === 'gauravkumar260607@gmail.com';
+  const isAdminInPreview = profile?.role === 'Administrator' && !isAdmin;
 
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [directory, setDirectory] = useState<UserDirectoryEntry[]>([]);
   const [fullUsers, setFullUsers] = useState<Record<string, PlatformUser>>({});
+
+  const [memberEmail, setMemberEmail] = useState('');
+  const [memberName, setMemberName] = useState('');
+  const [memberRole, setMemberRole] = useState<UserRole>('Annotator');
+  const [addingMember, setAddingMember] = useState(false);
+
+  const [updatingUid, setUpdatingUid] = useState<string | null>(null);
+  const [editingEmailUid, setEditingEmailUid] = useState<string | null>(null);
+  const [editingEmailValue, setEditingEmailValue] = useState('');
 
   const [orgName, setOrgName] = useState('');
   const [orgDesc, setOrgDesc] = useState('');
@@ -93,7 +101,7 @@ export const UsersPage: React.FC = () => {
         setWsOrgId((prev) => prev || o[0].id);
       }
 
-      if (isBootstrapAdmin) {
+      if (isAdmin) {
         const usersList = await dbService.listUsers();
         const map: Record<string, PlatformUser> = {};
         for (const u of usersList) map[u.uid] = u;
@@ -104,11 +112,100 @@ export const UsersPage: React.FC = () => {
     } catch (e) {
       setErr(formatErrorMessage(e, 'Failed to load user governance data.'));
     }
-  }, [isBootstrapAdmin, profile]);
+  }, [isAdmin, profile]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  const mergedDirectory = useMemo(() => {
+    const byUid = new Map<string, UserDirectoryEntry>();
+    for (const d of directory) {
+      byUid.set(d.uid, d);
+    }
+    for (const u of Object.values(fullUsers)) {
+      if (!byUid.has(u.uid)) {
+        byUid.set(u.uid, {
+          uid: u.uid,
+          displayName: u.displayName,
+          role: u.role,
+          active: u.active,
+          updatedAt: u.updatedAt,
+        });
+      }
+    }
+    return Array.from(byUid.values()).sort((a, b) => {
+      if (a.uid === firebaseUser?.uid) return -1;
+      if (b.uid === firebaseUser?.uid) return 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [directory, fullUsers, firebaseUser?.uid]);
+
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !isAdmin || !memberEmail.trim()) return;
+    setErr(null);
+    setMsg(null);
+    setAddingMember(true);
+    try {
+      const saved = await dbService.addDirectoryMember({
+        email: memberEmail.trim(),
+        displayName: memberName.trim() || undefined,
+        role: memberRole,
+        active: true,
+      });
+      await dbService.logAudit({
+        actorId: firebaseUser.uid,
+        actorName: profile?.displayName,
+        actorRole: effectiveRole,
+        action: 'Added Team Directory Member',
+        entityType: 'user',
+        entityId: saved.uid,
+        details: `email=${saved.email}, role=${saved.role}`,
+      });
+      setMemberEmail('');
+      setMemberName('');
+      setMemberRole('Annotator');
+      setMsg(
+        `Saved ${saved.email} as ${saved.role}. When they sign in with this email, their assigned role applies automatically.`
+      );
+      await loadAll();
+    } catch (e) {
+      setErr(formatErrorMessage(e, 'Failed to add member to team directory.'));
+    } finally {
+      setAddingMember(false);
+    }
+  };
+
+  const handleSaveInlineEmail = async (u: UserDirectoryEntry) => {
+    if (!firebaseUser || !isAdmin || !editingEmailValue.trim()) return;
+    setErr(null);
+    setMsg(null);
+    setUpdatingUid(u.uid);
+    try {
+      await dbService.updateUserRole(u.uid, u.role, u.active, {
+        email: editingEmailValue.trim(),
+        displayName: u.displayName,
+      });
+      await dbService.logAudit({
+        actorId: firebaseUser.uid,
+        actorName: profile?.displayName,
+        actorRole: effectiveRole,
+        action: 'Updated User Email',
+        entityType: 'user',
+        entityId: u.uid,
+        details: `email=${editingEmailValue.trim().toLowerCase()}`,
+      });
+      setEditingEmailUid(null);
+      setEditingEmailValue('');
+      setMsg(`Saved email for ${u.displayName}.`);
+      await loadAll();
+    } catch (e) {
+      setErr(formatErrorMessage(e, 'Failed to save user email.'));
+    } finally {
+      setUpdatingUid(null);
+    }
+  };
 
   const handleCreateOrg = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,6 +276,7 @@ export const UsersPage: React.FC = () => {
     if (!firebaseUser || !isAdmin) return;
     setErr(null);
     setMsg(null);
+    setUpdatingUid(uid);
     try {
       await dbService.updateUserRole(uid, role, active);
       await dbService.logAudit({
@@ -190,10 +288,16 @@ export const UsersPage: React.FC = () => {
         entityId: uid,
         details: `role=${role}, active=${active}`,
       });
-      setMsg(`Updated user ${uid} to ${role} (${active ? 'Active' : 'Inactive'}).`);
+      const targetLabel = fullUsers[uid]?.email || directory.find((d) => d.uid === uid)?.displayName || uid;
+      setMsg(`Updated ${targetLabel} to ${role} (${active ? 'Active' : 'Inactive'}).`);
       await loadAll();
+      if (uid === firebaseUser.uid) {
+        await refreshSharedData();
+      }
     } catch (e) {
       setErr(formatErrorMessage(e, 'Failed to update user role.'));
+    } finally {
+      setUpdatingUid(null);
     }
   };
 
@@ -205,6 +309,21 @@ export const UsersPage: React.FC = () => {
           Manage organizational hierarchy, project workspaces, and role-based access control across Shoonya teams.
         </p>
       </div>
+
+      {isAdminInPreview && (
+        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800/70 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
+          <span>
+            Role Preview mode is active ({previewRole}). Switch back to Administrator to manage team members and roles.
+          </span>
+          <button
+            type="button"
+            onClick={() => setPreviewRole(null)}
+            className="px-2.5 py-1 rounded-md bg-amber-700 text-white font-semibold hover:bg-amber-800"
+          >
+            Exit Preview Mode
+          </button>
+        </div>
+      )}
 
       {msg && (
         <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300">
@@ -222,12 +341,65 @@ export const UsersPage: React.FC = () => {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-blue-700 dark:text-blue-400" />
-            <h2 className="text-sm font-semibold">Team Directory ({directory.length})</h2>
+            <h2 className="text-sm font-semibold">Team Directory ({mergedDirectory.length})</h2>
           </div>
           {!isAdmin && (
             <span className="text-xs text-slate-500">Read-only view (Administrator required to edit roles)</span>
           )}
         </div>
+
+        {isAdmin && (
+          <form
+            onSubmit={handleAddMember}
+            className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 space-y-2.5"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <UserPlus className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+              <span>Add or Pre-Assign Team Member by Email</span>
+            </div>
+            <div className="grid sm:grid-cols-12 gap-2">
+              <input
+                required
+                type="email"
+                value={memberEmail}
+                onChange={(e) => setMemberEmail(e.target.value)}
+                placeholder="member@organization.org"
+                aria-label="Member email address"
+                className="sm:col-span-5 text-xs px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                value={memberName}
+                onChange={(e) => setMemberName(e.target.value)}
+                placeholder="Display Name (optional)"
+                aria-label="Member display name"
+                className="sm:col-span-3 text-xs px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <select
+                aria-label="Initial role for new member"
+                value={memberRole}
+                onChange={(e) => setMemberRole(e.target.value as UserRole)}
+                className="sm:col-span-2 text-xs px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="Annotator">Annotator</option>
+                <option value="Reviewer">Reviewer</option>
+                <option value="Superchecker">Superchecker</option>
+                <option value="Administrator">Administrator</option>
+              </select>
+              <button
+                type="submit"
+                disabled={addingMember}
+                className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{addingMember ? 'Saving...' : 'Add Email'}</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Existing users are updated immediately. New email addresses are added to the directory and automatically receive this role on first sign-in.
+            </p>
+          </form>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
@@ -241,26 +413,79 @@ export const UsersPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {directory.map((u) => {
+              {mergedDirectory.map((u) => {
                 const full = fullUsers[u.uid];
                 const isSelf = u.uid === firebaseUser?.uid;
+                const isBusy = updatingUid === u.uid;
+                const isEditingEmail = editingEmailUid === u.uid;
                 return (
                   <tr key={u.uid}>
                     <td className="py-2.5 pr-4 font-semibold">
-                      {u.displayName} {isSelf && <span className="text-[11px] font-normal text-blue-700">(You)</span>}
+                      {u.displayName}{' '}
+                      {isSelf && <span className="text-[11px] font-normal text-blue-700">(You)</span>}
+                      {u.uid.startsWith('member-') && (
+                        <span className="ml-1.5 text-[10px] font-normal text-slate-500">(Invited)</span>
+                      )}
                     </td>
                     <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-500">
-                      {full?.email || u.uid}
+                      {isEditingEmail && isAdmin ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="email"
+                            value={editingEmailValue}
+                            onChange={(e) => setEditingEmailValue(e.target.value)}
+                            placeholder="member@organization.org"
+                            className="font-sans text-xs px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 w-48"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleSaveInlineEmail(u)}
+                            className="font-sans px-2 py-1 rounded bg-blue-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEmailUid(null);
+                              setEditingEmailValue('');
+                            }}
+                            className="font-sans px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <span>{full?.email || u.uid}</span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              title={full?.email ? 'Edit email' : 'Attach email'}
+                              onClick={() => {
+                                setEditingEmailUid(u.uid);
+                                setEditingEmailValue(full?.email || '');
+                              }}
+                              className="font-sans inline-flex items-center gap-1 text-[11px] text-blue-700 dark:text-blue-400 hover:underline"
+                            >
+                              <Mail className="w-3 h-3" />
+                              <span>{full?.email ? 'Edit' : 'Add email'}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 pr-4">
                       {isAdmin ? (
                         <select
                           aria-label={`Role for ${u.displayName}`}
+                          disabled={isBusy}
                           value={u.role}
                           onChange={(e) =>
                             handleUpdateUser(u.uid, e.target.value as UserRole, u.active)
                           }
-                          className="text-xs px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          className="text-xs px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
                         >
                           <option value="Administrator">Administrator</option>
                           <option value="Annotator">Annotator</option>
@@ -278,11 +503,11 @@ export const UsersPage: React.FC = () => {
                       <td className="py-2.5 text-right">
                         <button
                           type="button"
-                          disabled={isSelf}
+                          disabled={isSelf || isBusy}
                           onClick={() => handleUpdateUser(u.uid, u.role, !u.active)}
                           className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
                         >
-                          {u.active ? 'Deactivate' : 'Activate'}
+                          {isBusy ? 'Saving...' : u.active ? 'Deactivate' : 'Activate'}
                         </button>
                       </td>
                     )}

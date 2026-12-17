@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { dbService } from '../services/dbService.ts';
-import { apiClient } from '../services/apiClient.ts';
+import { apiClient, buildFileDownloadUrl } from '../services/apiClient.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
 import type { FileMetadata } from '../types/platform.ts';
 
@@ -195,7 +195,7 @@ export const GalleryPage: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <a
-                      href={f.downloadUrl}
+                      href={buildFileDownloadUrl(f.downloadUrl, f.originalName)}
                       download={f.originalName}
                       className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Download"
@@ -248,6 +248,12 @@ export const GalleryPage: React.FC = () => {
                   alt={previewItem.originalName}
                   className="max-h-[62vh] object-contain"
                 />
+              ) : previewItem.category === 'pdf' ? (
+                <iframe
+                  title={previewItem.originalName}
+                  src={previewItem.downloadUrl}
+                  className="w-full h-[62vh] bg-white rounded"
+                />
               ) : previewItem.category === 'video' ? (
                 <video controls src={previewItem.downloadUrl} className="max-h-[62vh] w-full" />
               ) : previewItem.category === 'audio' ? (
@@ -257,7 +263,7 @@ export const GalleryPage: React.FC = () => {
                   <FileText className="w-8 h-8 mx-auto text-slate-300" />
                   <p>{previewItem.originalName}</p>
                   <a
-                    href={previewItem.downloadUrl}
+                    href={buildFileDownloadUrl(previewItem.downloadUrl, previewItem.originalName)}
                     download={previewItem.originalName}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 text-white"
                   >

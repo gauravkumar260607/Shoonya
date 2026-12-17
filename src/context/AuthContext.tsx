@@ -18,7 +18,7 @@ import type {
   Project,
   NotificationItem,
 } from '../types/platform.ts';
-import { DEFAULT_DOMAIN_OPTIONS } from '../types/platform.ts';
+import { DEFAULT_DOMAIN_OPTIONS, DEFAULT_LANGUAGES } from '../types/platform.ts';
 
 export interface AuthSessionUser {
   uid: string;
@@ -134,7 +134,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSupabaseSchemaMissing(false);
   }, []);
 
-  const [languages, setLanguages] = useState<LanguageEntry[]>([]);
+  const [languages, setLanguages] = useState<LanguageEntry[]>(DEFAULT_LANGUAGES);
   const [settings, setSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [projects, setProjects] = useState<Project[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -170,7 +170,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dbService.listNotifications(uid),
       ]);
       if (latestProfile) setProfile(latestProfile);
-      setLanguages(langs);
+      setLanguages(langs.length > 0 ? langs : DEFAULT_LANGUAGES);
       if (platSettings) setSettings(platSettings);
       setProjects(projs);
       setNotifications(notifs);

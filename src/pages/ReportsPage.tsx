@@ -12,6 +12,7 @@ import { Download, FileSpreadsheet, Filter } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { dbService } from '../services/dbService.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
+import { downloadText } from '../lib/download.ts';
 import { ANNOTATION_TYPE_META } from '../types/platform.ts';
 import type {
   Dataset,
@@ -237,13 +238,11 @@ export const ReportsPage: React.FC = () => {
 
     const csv = [headers.join(','), ...rows].join('\n');
     const bom = excelCompatible ? '\uFEFF' : '';
-    const blob = new Blob([bom + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = excelCompatible ? 'adivaani_shoonya_report_excel.csv' : 'adivaani_shoonya_report.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(
+      bom + csv,
+      excelCompatible ? 'adivaani_shoonya_report_excel.csv' : 'adivaani_shoonya_report.csv',
+      'text/csv;charset=utf-8;'
+    );
   };
 
   return (

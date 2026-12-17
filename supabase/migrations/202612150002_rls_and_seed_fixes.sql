@@ -108,30 +108,44 @@ SET search_path = public, auth
 AS $$
 DECLARE
   assigned_role TEXT;
+  assigned_active BOOLEAN;
   user_name TEXT;
   user_email TEXT;
+  invite_row RECORD;
 BEGIN
   user_email := LOWER(TRIM(COALESCE(NEW.email, NEW.id::text || '@local')));
-  assigned_role := CASE
-    WHEN user_email = 'gauravkumar260607@gmail.com' THEN 'Administrator'
-    ELSE 'Annotator'
-  END;
-  user_name := COALESCE(
-    NULLIF(TRIM(NEW.raw_user_meta_data->>'full_name'), ''),
-    NULLIF(TRIM(NEW.raw_user_meta_data->>'name'), ''),
-    NULLIF(SPLIT_PART(user_email, '@', 1), ''),
-    'Linguist'
-  );
 
-  DELETE FROM public.users u
+  SELECT u.uid, u.role, u.active, u.display_name
+  INTO invite_row
+  FROM public.users u
   WHERE LOWER(u.email) = user_email
     AND u.uid <> NEW.id::text
     AND NOT EXISTS (
       SELECT 1 FROM auth.users au WHERE au.id::text = u.uid
-    );
+    )
+  LIMIT 1;
+
+  IF FOUND THEN
+    DELETE FROM public.user_directory WHERE uid = invite_row.uid;
+    DELETE FROM public.users WHERE uid = invite_row.uid;
+  END IF;
+
+  assigned_role := CASE
+    WHEN user_email = 'gauravkumar260607@gmail.com' THEN 'Administrator'
+    WHEN invite_row.role IN ('Administrator', 'Annotator', 'Reviewer', 'Superchecker') THEN invite_row.role
+    ELSE 'Annotator'
+  END;
+  assigned_active := COALESCE(invite_row.active, TRUE);
+  user_name := COALESCE(
+    NULLIF(TRIM(NEW.raw_user_meta_data->>'full_name'), ''),
+    NULLIF(TRIM(NEW.raw_user_meta_data->>'name'), ''),
+    NULLIF(TRIM(invite_row.display_name), ''),
+    NULLIF(SPLIT_PART(user_email, '@', 1), ''),
+    'Linguist'
+  );
 
   INSERT INTO public.users (uid, email, display_name, role, active)
-  VALUES (NEW.id::text, user_email, user_name, assigned_role, TRUE)
+  VALUES (NEW.id::text, user_email, user_name, assigned_role, assigned_active)
   ON CONFLICT (uid) DO UPDATE
     SET email = EXCLUDED.email,
         display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), public.users.display_name),
@@ -142,7 +156,7 @@ BEGIN
         updated_at = NOW();
 
   INSERT INTO public.user_directory (uid, display_name, role, active)
-  VALUES (NEW.id::text, user_name, assigned_role, TRUE)
+  VALUES (NEW.id::text, user_name, assigned_role, assigned_active)
   ON CONFLICT (uid) DO UPDATE
     SET display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), public.user_directory.display_name),
         role = CASE
@@ -164,30 +178,44 @@ CREATE TRIGGER on_auth_user_created
 DO $$
 DECLARE
   au RECORD;
+  invite_row RECORD;
   v_email TEXT;
   v_role TEXT;
+  v_active BOOLEAN;
   v_name TEXT;
 BEGIN
   FOR au IN SELECT id, email, raw_user_meta_data FROM auth.users LOOP
     v_email := LOWER(TRIM(COALESCE(au.email, au.id::text || '@local')));
+
+    SELECT u.uid, u.role, u.active, u.display_name
+    INTO invite_row
+    FROM public.users u
+    WHERE LOWER(u.email) = v_email
+      AND u.uid <> au.id::text
+      AND NOT EXISTS (SELECT 1 FROM auth.users other_au WHERE other_au.id::text = u.uid)
+    LIMIT 1;
+
+    IF FOUND THEN
+      DELETE FROM public.user_directory WHERE uid = invite_row.uid;
+      DELETE FROM public.users WHERE uid = invite_row.uid;
+    END IF;
+
     v_role := CASE
       WHEN v_email = 'gauravkumar260607@gmail.com' THEN 'Administrator'
+      WHEN invite_row.role IN ('Administrator', 'Annotator', 'Reviewer', 'Superchecker') THEN invite_row.role
       ELSE 'Annotator'
     END;
+    v_active := COALESCE(invite_row.active, TRUE);
     v_name := COALESCE(
       NULLIF(TRIM(au.raw_user_meta_data->>'full_name'), ''),
       NULLIF(TRIM(au.raw_user_meta_data->>'name'), ''),
+      NULLIF(TRIM(invite_row.display_name), ''),
       NULLIF(SPLIT_PART(v_email, '@', 1), ''),
       'Linguist'
     );
 
-    DELETE FROM public.users u
-    WHERE LOWER(u.email) = v_email
-      AND u.uid <> au.id::text
-      AND NOT EXISTS (SELECT 1 FROM auth.users other_au WHERE other_au.id::text = u.uid);
-
     INSERT INTO public.users (uid, email, display_name, role, active)
-    VALUES (au.id::text, v_email, v_name, v_role, TRUE)
+    VALUES (au.id::text, v_email, v_name, v_role, v_active)
     ON CONFLICT (uid) DO UPDATE
       SET email = EXCLUDED.email,
           display_name = COALESCE(NULLIF(public.users.display_name, ''), EXCLUDED.display_name),
@@ -198,7 +226,7 @@ BEGIN
           updated_at = NOW();
 
     INSERT INTO public.user_directory (uid, display_name, role, active)
-    VALUES (au.id::text, v_name, v_role, TRUE)
+    VALUES (au.id::text, v_name, v_role, v_active)
     ON CONFLICT (uid) DO UPDATE
       SET display_name = COALESCE(NULLIF(public.user_directory.display_name, ''), EXCLUDED.display_name),
           role = CASE

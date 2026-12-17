@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { dbService, makeId } from '../services/dbService.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
+import { downloadText } from '../lib/download.ts';
 import { StatusText } from '../components/StatusText.tsx';
 import { ANNOTATION_TYPE_META } from '../types/platform.ts';
 import type {
@@ -342,13 +343,11 @@ export const ProjectsPage: React.FC = () => {
       exportedAt: new Date().toISOString(),
       tasks: projTasks,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${proj.id}_export.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(
+      JSON.stringify(payload, null, 2),
+      `${proj.id}_export.json`,
+      'application/json;charset=utf-8'
+    );
   };
 
   const filtered = projects.filter((p) => {

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { supabaseProjectRef } from '../lib/supabase.ts';
+import { downloadText } from '../lib/download.ts';
+import loginHeritageBanner from '../assets/images/login_heritage_banner_1795231246682.jpg';
 
 export const LoginPage: React.FC = () => {
   const {
@@ -119,15 +121,7 @@ export const LoginPage: React.FC = () => {
 
   const handleDownloadSql = () => {
     if (!setupSql) return;
-    const blob = new Blob([setupSql], { type: 'text/sql;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'adivaani_supabase_setup.sql';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadText(setupSql, 'adivaani_supabase_setup.sql', 'text/sql;charset=utf-8');
   };
 
   const handleRetryInit = async () => {
@@ -195,7 +189,7 @@ export const LoginPage: React.FC = () => {
 
           <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-video max-h-[340px]">
             <img
-              src="/src/assets/images/login_heritage_banner_1795231246682.jpg"
+              src={loginHeritageBanner}
               alt="Archival Indian tribal linguistic manuscripts and research workspace"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"

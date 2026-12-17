@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import type { DecodedIdToken } from 'firebase-admin/auth';
@@ -21,6 +22,7 @@ import {
   synthesizeSpeechAudio,
   generateVideoSubtitles,
   jagoAssistantChat,
+  inferMimeFromFilename,
 } from './server/services/aiService.ts';
 
 if (!getApps().length) {
@@ -162,10 +164,11 @@ app.post('/api/files/upload', requireAuth, upload.single('file'), async (req: Au
       return;
     }
 
+    const inferredMime = inferMimeFromFilename(file.mimetype, file.originalname);
     const stored = await storageProvider.saveFile({
       buffer: file.buffer,
       originalName: file.originalname,
-      mimeType: file.mimetype,
+      mimeType: inferredMime,
     });
     res.json(stored);
   } catch (err: unknown) {
@@ -174,9 +177,19 @@ app.post('/api/files/upload', requireAuth, upload.single('file'), async (req: Au
   }
 });
 
-// File Download / Stream
+function sanitizeDownloadFilename(name: string): string {
+  const base = path.basename(name || 'download').replace(/[\r\n"\\/:*?<>|]+/g, '_').trim();
+  return (base || 'download').slice(0, 180);
+}
+
+// File Download / Stream (supports ?download=1, ?name=..., and HTTP Range seeking)
 app.get('/api/files/:storageKey', async (req: Request, res: Response) => {
   const storageKey = String(req.params.storageKey || '');
+  const forceDownload = req.query.download === '1' || req.query.download === 'true';
+  const requestedName = typeof req.query.name === 'string' && req.query.name.trim()
+    ? sanitizeDownloadFilename(req.query.name)
+    : sanitizeDownloadFilename(storageKey);
+
   const found = storageProvider.getFileStream(storageKey);
   const ext = path.extname(storageKey).toLowerCase();
   const mimeMap: Record<string, string> = {
@@ -186,6 +199,7 @@ app.get('/api/files/:storageKey', async (req: Request, res: Response) => {
     '.webp': 'image/webp',
     '.pdf': 'application/pdf',
     '.zip': 'application/zip',
+    '.txt': 'text/plain; charset=utf-8',
     '.wav': 'audio/wav',
     '.mp3': 'audio/mpeg',
     '.webm': 'audio/webm',
@@ -195,10 +209,34 @@ app.get('/api/files/:storageKey', async (req: Request, res: Response) => {
   };
 
   if (found) {
-    if (mimeMap[ext]) {
-      res.setHeader('Content-Type', mimeMap[ext]);
-    }
+    const contentType = mimeMap[ext] || 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Accept-Ranges', 'bytes');
+    if (forceDownload) {
+      res.setHeader('Content-Disposition', `attachment; filename="${requestedName}"`);
+    }
+
+    const stat = fs.statSync(found.fullPath);
+    const totalSize = stat.size;
+    const rangeHeader = req.headers.range;
+
+    if (rangeHeader && totalSize > 0) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (match) {
+        const start = match[1] ? Number(match[1]) : 0;
+        const end = match[2] ? Math.min(Number(match[2]), totalSize - 1) : totalSize - 1;
+        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < totalSize) {
+          found.stream.destroy();
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          fs.createReadStream(found.fullPath, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
     found.stream.pipe(res);
     return;
   }
@@ -207,6 +245,10 @@ app.get('/api/files/:storageKey', async (req: Request, res: Response) => {
   if (remote) {
     res.setHeader('Content-Type', mimeMap[ext] || remote.mimeType || 'application/octet-stream');
     res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Length', String(remote.buffer.length));
+    if (forceDownload) {
+      res.setHeader('Content-Disposition', `attachment; filename="${requestedName}"`);
+    }
     res.send(remote.buffer);
     return;
   }
@@ -268,6 +310,78 @@ app.post('/api/ai/transliterate', requireAuth, async (req: AuthRequest, res: Res
   }
 });
 
+function extractSupportedZipEntries(zipBuffer: Buffer): Array<{ name: string; buffer: Buffer; mimeType: string }> {
+  const entries: Array<{ name: string; buffer: Buffer; mimeType: string }> = [];
+  const eocdSig = 0x06054b50;
+  const cdSig = 0x02014b50;
+  const localSig = 0x04034b50;
+
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, zipBuffer.length - 65557);
+  for (let i = zipBuffer.length - 22; i >= minOffset; i--) {
+    if (zipBuffer.readUInt32LE(i) === eocdSig) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return entries;
+
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  let pos = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries && pos + 46 <= zipBuffer.length; i++) {
+    if (zipBuffer.readUInt32LE(pos) !== cdSig) break;
+    const compressionMethod = zipBuffer.readUInt16LE(pos + 10);
+    const compressedSize = zipBuffer.readUInt32LE(pos + 20);
+    const uncompressedSize = zipBuffer.readUInt32LE(pos + 24);
+    const nameLen = zipBuffer.readUInt16LE(pos + 28);
+    const extraLen = zipBuffer.readUInt16LE(pos + 30);
+    const commentLen = zipBuffer.readUInt16LE(pos + 32);
+    const localHeaderOffset = zipBuffer.readUInt32LE(pos + 42);
+    const fileName = zipBuffer.toString('utf8', pos + 46, pos + 46 + nameLen);
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    const baseName = path.basename(fileName);
+    if (!baseName || fileName.endsWith('/') || baseName.startsWith('._') || fileName.startsWith('__MACOSX')) {
+      continue;
+    }
+    const lower = baseName.toLowerCase();
+    if (!/\.(png|jpe?g|webp|pdf|txt|md)$/i.test(lower)) continue;
+    if (uncompressedSize > 15 * 1024 * 1024) continue;
+    if (totalUncompressed + uncompressedSize > 30 * 1024 * 1024) break;
+    if (localHeaderOffset + 30 > zipBuffer.length || zipBuffer.readUInt32LE(localHeaderOffset) !== localSig) {
+      continue;
+    }
+
+    const lNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
+    const lExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > zipBuffer.length) continue;
+
+    const slice = zipBuffer.subarray(dataStart, dataEnd);
+    let outBuf: Buffer | null = null;
+    if (compressionMethod === 0) {
+      outBuf = Buffer.from(slice);
+    } else if (compressionMethod === 8) {
+      outBuf = zlib.inflateRawSync(slice);
+    }
+    if (outBuf && outBuf.length > 0) {
+      totalUncompressed += outBuf.length;
+      entries.push({
+        name: baseName,
+        buffer: outBuf,
+        mimeType: inferMimeFromFilename(undefined, baseName),
+      });
+    }
+    if (entries.length >= 10) break;
+  }
+
+  return entries.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // AI: OCR Text Extraction
 app.post('/api/ai/ocr', requireAuth, upload.single('file'), async (req: AuthRequest, res: Response) => {
   try {
@@ -285,8 +399,8 @@ app.post('/api/ai/ocr', requireAuth, upload.single('file'), async (req: AuthRequ
         return;
       }
       buffer = req.file.buffer;
-      mimeType = req.file.mimetype;
       originalName = req.file.originalname;
+      mimeType = inferMimeFromFilename(req.file.mimetype, originalName);
     } else if (req.body?.sampleAsset === 'sample_ocr_document') {
       const samplePath = path.resolve(
         process.cwd(),
@@ -304,25 +418,58 @@ app.post('/api/ai/ocr', requireAuth, upload.single('file'), async (req: AuthRequ
       return;
     }
 
-    if (mimeType === 'application/zip' || originalName.toLowerCase().endsWith('.zip')) {
-      const storedZip = await storageProvider.saveFile({
-        buffer,
-        originalName,
-        mimeType,
-      });
-      res.status(400).json({
-        file: storedZip,
-        error:
-          'ZIP archive uploaded and stored. Direct inline OCR supports PNG, JPG, JPEG, WEBP, and PDF files; extract individual pages from the archive or upload a multi-page PDF.',
-      });
-      return;
-    }
-
     const stored = await storageProvider.saveFile({
       buffer,
       originalName,
       mimeType,
     });
+
+    if (mimeType === 'application/zip' || originalName.toLowerCase().endsWith('.zip')) {
+      const zipEntries = extractSupportedZipEntries(buffer);
+      if (zipEntries.length === 0) {
+        res.status(400).json({
+          file: stored,
+          error:
+            'ZIP archive uploaded, but it did not contain supported PNG, JPG, JPEG, WEBP, PDF, or TXT pages.',
+        });
+        return;
+      }
+
+      const combinedTexts: string[] = [];
+      const scriptSet = new Set<string>();
+      const allBlocks: Array<{ blockIndex: number; text: string; script: string; category: string }> = [];
+      let totalPages = 0;
+      let usedModel = 'gemini-4-hydrogen';
+
+      for (const entry of zipEntries) {
+        const pageRes = await extractOcrFromDocument({
+          buffer: entry.buffer,
+          mimeType: entry.mimeType,
+          originalName: entry.name,
+          language,
+          ocrType,
+        });
+        usedModel = pageRes.modelUsed;
+        totalPages += pageRes.pageCount || 1;
+        pageRes.detectedScripts.forEach((s) => scriptSet.add(s));
+        if (pageRes.extractedText) {
+          combinedTexts.push(`--- ${entry.name} ---\n${pageRes.extractedText}`);
+        }
+        pageRes.blocks.forEach((b) => {
+          allBlocks.push({ ...b, blockIndex: allBlocks.length + 1 });
+        });
+      }
+
+      res.json({
+        extractedText: combinedTexts.join('\n\n'),
+        detectedScripts: Array.from(scriptSet),
+        pageCount: totalPages || zipEntries.length,
+        blocks: allBlocks,
+        modelUsed: usedModel,
+        file: stored,
+      });
+      return;
+    }
 
     const ocrResult = await extractOcrFromDocument({
       buffer,
@@ -530,6 +677,24 @@ app.post('/api/ai/jago-chat', requireAuth, async (req: AuthRequest, res: Respons
     console.error('Jago chat error:', err);
     res.status(500).json({ error: err instanceof Error ? err.message : 'Jago AI Assistant failed.' });
   }
+});
+
+// Ensure Multer upload errors & unexpected API errors return JSON rather than HTML
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: 'Uploaded file exceeds the 120 MB server upload limit.' });
+      return;
+    }
+    res.status(400).json({ error: `Upload error: ${err.message}` });
+    return;
+  }
+  console.error('Unhandled API error:', err);
+  res.status(500).json({ error: err instanceof Error ? err.message : 'Internal server error.' });
+});
+
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
 });
 
 async function startServer() {

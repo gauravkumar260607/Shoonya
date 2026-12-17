@@ -105,7 +105,7 @@ const firestoreDbService = {
     displayName: string;
     isBootstrapAdmin: boolean;
   }): Promise<PlatformUser> {
-    const safeEmail = (params.email || '').trim().slice(0, 256);
+    const safeEmail = (params.email || '').trim().toLowerCase().slice(0, 256);
     const fallbackName = safeEmail.includes('@') ? safeEmail.split('@')[0] : 'Linguist';
     const safeDisplayName = (params.displayName || fallbackName || 'Linguist').trim().slice(0, 120) || 'Linguist';
 
@@ -160,14 +160,45 @@ const firestoreDbService = {
       return { ...data, displayName: nextName, role: nextRole };
     }
 
+    let invitedRole: PlatformUser['role'] | null = null;
+    let invitedActive = true;
+    let invitedUid: string | null = null;
+    let invitedDisplayName: string | null = null;
+
+    if (safeEmail.includes('@')) {
+      try {
+        const inviteSnap = await getDoc(doc(db, 'user_invites', safeEmail));
+        if (inviteSnap.exists()) {
+          const inviteData = inviteSnap.data() as {
+            uid?: string;
+            displayName?: string;
+            role?: PlatformUser['role'];
+            active?: boolean;
+          };
+          if (inviteData.role) invitedRole = inviteData.role;
+          if (typeof inviteData.active === 'boolean') invitedActive = inviteData.active;
+          if (inviteData.uid) invitedUid = inviteData.uid;
+          if (inviteData.displayName) invitedDisplayName = inviteData.displayName;
+        }
+      } catch (inviteErr) {
+        console.warn('Invite lookup skipped:', inviteErr);
+      }
+    }
+
     try {
-      const role = params.isBootstrapAdmin ? 'Administrator' : 'Annotator';
+      const role: PlatformUser['role'] = params.isBootstrapAdmin
+        ? 'Administrator'
+        : invitedRole || 'Annotator';
+      const resolvedDisplayName =
+        (params.displayName && params.displayName.trim()) ||
+        invitedDisplayName ||
+        safeDisplayName;
       const newUser: PlatformUser = {
         uid: params.uid,
         email: safeEmail,
-        displayName: safeDisplayName,
+        displayName: resolvedDisplayName.slice(0, 120) || 'Linguist',
         role,
-        active: true,
+        active: invitedActive,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -177,12 +208,23 @@ const firestoreDbService = {
           uid: params.uid,
           displayName: newUser.displayName,
           role,
-          active: true,
+          active: invitedActive,
           updatedAt: serverTimestamp(),
         });
       } catch (dirErr) {
         console.warn('Non-blocking user_directory create skipped:', dirErr);
       }
+
+      if (safeEmail.includes('@')) {
+        if (invitedUid && invitedUid !== params.uid) {
+          await deleteDoc(doc(db, 'user_directory', invitedUid)).catch(() => {});
+          await deleteDoc(doc(db, 'users', invitedUid)).catch(() => {});
+        }
+        if (invitedRole !== null || invitedUid !== null) {
+          await deleteDoc(doc(db, 'user_invites', safeEmail)).catch(() => {});
+        }
+      }
+
       return newUser;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `users/${params.uid}`);
@@ -209,22 +251,204 @@ const firestoreDbService = {
     }
   },
 
-  async updateUserRole(uid: string, role: PlatformUser['role'], active: boolean) {
+  async addDirectoryMember(params: {
+    email: string;
+    displayName?: string;
+    role: PlatformUser['role'];
+    active?: boolean;
+  }): Promise<PlatformUser> {
+    const safeEmail = (params.email || '').trim().toLowerCase().slice(0, 256);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const fallbackName = safeEmail.split('@')[0] || 'Linguist';
+    const hasCustomName = Boolean(params.displayName && params.displayName.trim());
+    const safeDisplayName = (params.displayName?.trim() || fallbackName).slice(0, 120) || 'Linguist';
+    const active = params.active ?? true;
+
+    try {
+      const existingSnap = await getDocs(
+        query(collection(db, 'users'), where('email', '==', safeEmail), limit(1))
+      );
+
+      if (!existingSnap.empty) {
+        const existingDoc = existingSnap.docs[0];
+        const existingData = existingDoc.data() as PlatformUser;
+        const uid = existingData.uid || existingDoc.id;
+        const resolvedName = hasCustomName ? safeDisplayName : existingData.displayName || safeDisplayName;
+
+        await updateDoc(doc(db, 'users', uid), {
+          displayName: resolvedName,
+          role: params.role,
+          active,
+          updatedAt: serverTimestamp(),
+        });
+
+        const dirRef = doc(db, 'user_directory', uid);
+        const dirSnap = await getDoc(dirRef);
+        if (dirSnap.exists()) {
+          await updateDoc(dirRef, {
+            displayName: resolvedName,
+            role: params.role,
+            active,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(dirRef, {
+            uid,
+            displayName: resolvedName,
+            role: params.role,
+            active,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const inviteRef = doc(db, 'user_invites', safeEmail);
+        const inviteSnap = await getDoc(inviteRef);
+        if (uid.startsWith('member-') || inviteSnap.exists()) {
+          await setDoc(inviteRef, {
+            uid,
+            email: safeEmail,
+            displayName: resolvedName,
+            role: params.role,
+            active,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        return {
+          ...existingData,
+          uid,
+          email: safeEmail,
+          displayName: resolvedName,
+          role: params.role,
+          active,
+        };
+      }
+
+      const memberUid = makeId('member');
+      const newUser: PlatformUser = {
+        uid: memberUid,
+        email: safeEmail,
+        displayName: safeDisplayName,
+        role: params.role,
+        active,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(doc(db, 'users', memberUid), newUser);
+      await setDoc(doc(db, 'user_directory', memberUid), {
+        uid: memberUid,
+        displayName: safeDisplayName,
+        role: params.role,
+        active,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'user_invites', safeEmail), {
+        uid: memberUid,
+        email: safeEmail,
+        displayName: safeDisplayName,
+        role: params.role,
+        active,
+        updatedAt: serverTimestamp(),
+      });
+
+      return newUser;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${safeEmail}`);
+    }
+  },
+
+  async updateUserRole(
+    uid: string,
+    role: PlatformUser['role'],
+    active: boolean,
+    options?: { email?: string; displayName?: string }
+  ) {
     try {
       const userRef = doc(db, 'users', uid);
-      const userSnap = await getDoc(userRef);
+      const dirRef = doc(db, 'user_directory', uid);
+      const [userSnap, dirSnap] = await Promise.all([getDoc(userRef), getDoc(dirRef)]);
+
+      const rawEmail = options?.email?.trim().toLowerCase().slice(0, 256);
+      if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        throw new Error('Please enter a valid email address.');
+      }
+
+      const existingUser = userSnap.exists() ? (userSnap.data() as PlatformUser) : null;
+      const existingDir = dirSnap.exists() ? (dirSnap.data() as UserDirectoryEntry) : null;
+      const resolvedName =
+        options?.displayName?.trim().slice(0, 120) ||
+        existingDir?.displayName ||
+        existingUser?.displayName ||
+        (rawEmail ? rawEmail.split('@')[0] : 'Team Member');
+
       if (userSnap.exists()) {
-        await updateDoc(userRef, {
+        const userUpdates: Record<string, unknown> = {
+          role,
+          active,
+          updatedAt: serverTimestamp(),
+        };
+        if (options?.displayName?.trim()) {
+          userUpdates.displayName = resolvedName;
+        }
+        if (rawEmail && rawEmail !== existingUser?.email?.toLowerCase()) {
+          userUpdates.email = rawEmail;
+        }
+        await updateDoc(userRef, userUpdates);
+
+        const targetEmail = rawEmail || existingUser?.email?.toLowerCase();
+        if (targetEmail && targetEmail.includes('@')) {
+          const inviteRef = doc(db, 'user_invites', targetEmail);
+          const inviteSnap = await getDoc(inviteRef);
+          if (uid.startsWith('member-') || inviteSnap.exists()) {
+            await setDoc(inviteRef, {
+              uid,
+              email: targetEmail,
+              displayName: resolvedName,
+              role,
+              active,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } else if (rawEmail) {
+        await setDoc(userRef, {
+          uid,
+          email: rawEmail,
+          displayName: resolvedName,
+          role,
+          active,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'user_invites', rawEmail), {
+          uid,
+          email: rawEmail,
+          displayName: resolvedName,
           role,
           active,
           updatedAt: serverTimestamp(),
         });
       }
-      await updateDoc(doc(db, 'user_directory', uid), {
-        role,
-        active,
-        updatedAt: serverTimestamp(),
-      });
+
+      if (dirSnap.exists()) {
+        await updateDoc(dirRef, {
+          ...(options?.displayName?.trim() ? { displayName: resolvedName } : {}),
+          role,
+          active,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(dirRef, {
+          uid,
+          displayName: resolvedName,
+          role,
+          active,
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `user_directory/${uid}`);
     }

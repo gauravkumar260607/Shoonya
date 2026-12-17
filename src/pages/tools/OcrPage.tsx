@@ -1,24 +1,56 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Upload, Camera, ScanText, Copy, Check, Download, Save, Loader2, FileImage } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Upload,
+  Camera,
+  ScanText,
+  Copy,
+  Check,
+  Download,
+  Save,
+  Loader2,
+  FileImage,
+  FileText,
+  Archive,
+  X,
+  FileJson,
+} from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { apiClient } from '../../services/apiClient.ts';
+import { apiClient, buildFileDownloadUrl } from '../../services/apiClient.ts';
 import { dbService, makeId } from '../../services/dbService.ts';
 import { formatErrorMessage } from '../../lib/firestoreError.ts';
-import type { Dataset, OcrType } from '../../types/platform.ts';
+import { downloadBlob, downloadText } from '../../lib/download.ts';
+import { DEFAULT_LANGUAGES, type Dataset, type OcrType } from '../../types/platform.ts';
+import sampleOcrImg from '../../assets/images/sample_ocr_document_1795231246937.jpg';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export const OcrPage: React.FC = () => {
   const { firebaseUser, profile, languages, settings } = useAuth();
-  const ocrLanguages = languages.filter((l) => l.active && l.supportsOcr);
+  const ocrLanguages = useMemo(() => {
+    const active = languages.filter((l) => l.active && l.supportsOcr);
+    return active.length > 0 ? active : DEFAULT_LANGUAGES.filter((l) => l.active && l.supportsOcr);
+  }, [languages]);
 
   const [language, setLanguage] = useState('Hindi');
   const [ocrType, setOcrType] = useState<OcrType>('Printed');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [useSample, setUseSample] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
+  const [previewKind, setPreviewKind] = useState<'none' | 'image' | 'pdf' | 'zip'>('none');
+  const [dragOver, setDragOver] = useState(false);
+
   const [extractedText, setExtractedText] = useState('');
   const [detectedScripts, setDetectedScripts] = useState<string[]>([]);
   const [pageCount, setPageCount] = useState(1);
+  const [blocks, setBlocks] = useState<Array<{ blockIndex: number; text: string; script: string; category: string }>>([]);
+  const [modelUsed, setModelUsed] = useState('');
   const [uploadedFileUrl, setUploadedFileUrl] = useState('');
+  const [uploadedOriginalName, setUploadedOriginalName] = useState('');
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -27,10 +59,18 @@ export const OcrPage: React.FC = () => {
   const [cameraOpen, setCameraOpen] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [ocrDatasets, setOcrDatasets] = useState<Dataset[]>([]);
   const [saveDatasetId, setSaveDatasetId] = useState('');
 
   const maxMb = settings.ocrMaxSizeMb || 15;
+
+  useEffect(() => {
+    if (ocrLanguages.length > 0 && !ocrLanguages.some((l) => l.englishName === language)) {
+      setLanguage(ocrLanguages[0].englishName);
+    }
+  }, [ocrLanguages, language]);
 
   useEffect(() => {
     dbService
@@ -43,23 +83,70 @@ export const OcrPage: React.FC = () => {
       .catch(console.error);
     return () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+      }
     };
   }, []);
+
+  const clearSelection = () => {
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+    setSelectedFile(null);
+    setUseSample(false);
+    setPreviewUrl('');
+    setPreviewKind('none');
+    setError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
 
   const handleFileChange = (file: File | undefined) => {
     if (!file) return;
     setError(null);
     setSuccess(null);
+
     if (file.size > maxMb * 1024 * 1024) {
-      setError(`File exceeds the configured ${maxMb} MB upload limit.`);
+      setError(`"${file.name}" exceeds the configured ${maxMb} MB upload limit.`);
       return;
     }
+
+    const lower = file.name.toLowerCase();
+    const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+    const isZip = file.type === 'application/zip' || file.type === 'application/x-zip-compressed' || lower.endsWith('.zip');
+    const isImage =
+      file.type.startsWith('image/') ||
+      lower.endsWith('.png') ||
+      lower.endsWith('.jpg') ||
+      lower.endsWith('.jpeg') ||
+      lower.endsWith('.webp');
+
+    if (!isPdf && !isZip && !isImage) {
+      setError('Unsupported format. Please upload PNG, JPG, JPEG, WEBP, PDF, or ZIP.');
+      return;
+    }
+
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+
     setSelectedFile(file);
     setUseSample(false);
-    if (file.type.startsWith('image/')) {
-      setPreviewUrl(URL.createObjectURL(file));
+    setUploadedFileUrl('');
+    setUploadedOriginalName('');
+
+    if (isImage || isPdf) {
+      const url = URL.createObjectURL(file);
+      blobUrlRef.current = url;
+      setPreviewUrl(url);
+      setPreviewKind(isPdf ? 'pdf' : 'image');
     } else {
       setPreviewUrl('');
+      setPreviewKind('zip');
     }
   };
 
@@ -88,19 +175,28 @@ export const OcrPage: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(videoRef.current, 0, 0);
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const file = new File([blob], `camera_capture_${Date.now()}.jpg`, { type: 'image/jpeg' });
-      handleFileChange(file);
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      setCameraOpen(false);
-    }, 'image/jpeg', 0.92);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const file = new File([blob], `camera_capture_${Date.now()}.jpg`, { type: 'image/jpeg' });
+        handleFileChange(file);
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        setCameraOpen(false);
+      },
+      'image/jpeg',
+      0.92
+    );
   };
 
   const loadSampleSheet = () => {
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
     setSelectedFile(null);
     setUseSample(true);
-    setPreviewUrl('/src/assets/images/sample_ocr_document_1795231246937.jpg');
+    setPreviewUrl(sampleOcrImg);
+    setPreviewKind('image');
     setError(null);
     setSuccess(null);
   };
@@ -122,40 +218,61 @@ export const OcrPage: React.FC = () => {
         ocrType,
         maxSizeMb: maxMb,
       });
-      setExtractedText(res.extractedText);
+
+      const cleanedText = (res.extractedText || '').trim();
+      setExtractedText(cleanedText);
       setDetectedScripts(res.detectedScripts || []);
       setPageCount(res.pageCount || 1);
+      setBlocks(res.blocks || []);
+      setModelUsed(res.modelUsed || '');
       setUploadedFileUrl(res.file.downloadUrl);
+      setUploadedOriginalName(res.file.originalName);
+
+      if (!cleanedText) {
+        setError(
+          'No readable text was detected in this document. Try switching OCR Mode (e.g., Handwritten or Dense Text) or uploading a clearer scan.'
+        );
+      } else {
+        setSuccess(
+          `Extracted ${cleanedText.length.toLocaleString()} characters across ${res.pageCount || 1} page${
+            (res.pageCount || 1) === 1 ? '' : 's'
+          } from ${res.file.originalName}.`
+        );
+      }
 
       if (firebaseUser) {
-        await dbService.createFileMetadata({
-          id: res.file.fileId,
-          fileName: res.file.fileName,
-          originalName: res.file.originalName,
-          mimeType: res.file.mimeType,
-          sizeBytes: res.file.sizeBytes,
-          category: res.file.category,
-          storageKey: res.file.storageKey,
-          downloadUrl: res.file.downloadUrl,
-          uploadedBy: firebaseUser.uid,
-          isShared: true,
-        });
+        try {
+          await dbService.createFileMetadata({
+            id: res.file.fileId,
+            fileName: res.file.fileName,
+            originalName: res.file.originalName,
+            mimeType: res.file.mimeType,
+            sizeBytes: res.file.sizeBytes,
+            category: res.file.category,
+            storageKey: res.file.storageKey,
+            downloadUrl: res.file.downloadUrl,
+            uploadedBy: firebaseUser.uid,
+            isShared: true,
+          });
 
-        await dbService.createProcessingJob({
-          id: makeId('job'),
-          toolType: 'ocr',
-          userId: firebaseUser.uid,
-          sourceLanguage: language,
-          status: 'Completed',
-          inputSummary: res.file.originalName,
-          outputSummary: res.extractedText.slice(0, 8000),
-          fileId: res.file.fileId,
-          resultPayload: {
-            ocrType,
-            pageCount: res.pageCount,
-            scripts: res.detectedScripts,
-          },
-        });
+          await dbService.createProcessingJob({
+            id: makeId('job'),
+            toolType: 'ocr',
+            userId: firebaseUser.uid,
+            sourceLanguage: language,
+            status: 'Completed',
+            inputSummary: res.file.originalName,
+            outputSummary: cleanedText.slice(0, 8000),
+            fileId: res.file.fileId,
+            resultPayload: {
+              ocrType,
+              pageCount: res.pageCount,
+              scripts: res.detectedScripts,
+            },
+          });
+        } catch (dbErr) {
+          console.warn('Non-blocking OCR metadata persistence warning:', dbErr);
+        }
       }
     } catch (err) {
       setError(formatErrorMessage(err, 'OCR extraction failed.'));
@@ -167,6 +284,7 @@ export const OcrPage: React.FC = () => {
   const handleSaveOcr = async () => {
     if (!firebaseUser || !saveDatasetId || !extractedText.trim()) return;
     setError(null);
+    setSuccess(null);
     try {
       const recId = makeId('ocr');
       await dbService.addDatasetRecord({
@@ -185,7 +303,7 @@ export const OcrPage: React.FC = () => {
           ocrDomain: 'General',
           ocrTranscribedJson: { text: extractedText, scripts: detectedScripts },
           ocrPredictionJson: { text: extractedText },
-          imageDetailsJson: { originalName: selectedFile?.name || 'sample_ocr_document.jpg' },
+          imageDetailsJson: { originalName: uploadedOriginalName || selectedFile?.name || 'sample_ocr_document.jpg' },
           boundingBoxesRelationJson: {},
           boundingBoxesRelationPredictionJson: {},
           annotatedDocumentDetailsJson: { savedBy: profile?.displayName || firebaseUser.uid },
@@ -197,6 +315,30 @@ export const OcrPage: React.FC = () => {
     } catch (err) {
       setError(formatErrorMessage(err, 'Failed to save OCR result.'));
     }
+  };
+
+  const handleDownloadTxt = () => {
+    const baseName = (uploadedOriginalName || selectedFile?.name || `ocr_${language}`).replace(/\.[^/.]+$/, '');
+    downloadText(extractedText, `${baseName}_ocr.txt`);
+  };
+
+  const handleDownloadJson = () => {
+    const baseName = (uploadedOriginalName || selectedFile?.name || `ocr_${language}`).replace(/\.[^/.]+$/, '');
+    const payload = {
+      sourceFile: uploadedOriginalName || selectedFile?.name || 'sample_ocr_document.jpg',
+      language,
+      ocrType,
+      pageCount,
+      detectedScripts,
+      modelUsed,
+      extractedText,
+      blocks,
+      exportedAt: new Date().toISOString(),
+    };
+    downloadBlob(
+      new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }),
+      `${baseName}_ocr.json`
+    );
   };
 
   return (
@@ -244,15 +386,36 @@ export const OcrPage: React.FC = () => {
             </div>
           </div>
 
-          <label className="block border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-6 text-center cursor-pointer hover:border-blue-600 transition-colors">
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              handleFileChange(e.dataTransfer.files?.[0]);
+            }}
+            className={`block border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-colors ${
+              dragOver
+                ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30'
+                : 'border-slate-300 dark:border-slate-700 hover:border-blue-600'
+            }`}
+          >
             <Upload className="w-6 h-6 mx-auto text-slate-400 mb-2" />
-            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              {selectedFile ? selectedFile.name : 'Click to upload PNG, JPG, JPEG, WEBP, PDF, or ZIP'}
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 break-all">
+              {selectedFile
+                ? `${selectedFile.name} (${formatBytes(selectedFile.size)})`
+                : useSample
+                ? 'Sample Document Loaded (sample_ocr_document.jpg)'
+                : 'Click or drag & drop PNG, JPG, JPEG, WEBP, PDF, or ZIP'}
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
               Up to {maxMb} MB per document
             </div>
             <input
+              ref={fileInputRef}
               type="file"
               accept=".png,.jpg,.jpeg,.webp,.pdf,.zip"
               onChange={(e) => handleFileChange(e.target.files?.[0])}
@@ -260,7 +423,7 @@ export const OcrPage: React.FC = () => {
             />
           </label>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={startCamera}
@@ -277,6 +440,16 @@ export const OcrPage: React.FC = () => {
               <FileImage className="w-3.5 h-3.5" />
               <span>Load Sample Sheet</span>
             </button>
+            {(selectedFile || useSample) && (
+              <button
+                type="button"
+                onClick={clearSelection}
+                className="ml-auto inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+            )}
           </div>
 
           {cameraOpen && (
@@ -304,7 +477,7 @@ export const OcrPage: React.FC = () => {
             </div>
           )}
 
-          {previewUrl && (
+          {previewKind === 'image' && previewUrl && (
             <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-950">
               <img
                 src={previewUrl}
@@ -312,6 +485,28 @@ export const OcrPage: React.FC = () => {
                 referrerPolicy="no-referrer"
                 className="w-full max-h-64 object-contain"
               />
+            </div>
+          )}
+
+          {previewKind === 'pdf' && previewUrl && (
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-950">
+              <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5 font-medium truncate">
+                  <FileText className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                  <span className="truncate">{selectedFile?.name}</span>
+                </span>
+                <span className="font-mono shrink-0">PDF Preview</span>
+              </div>
+              <iframe title="PDF document preview" src={previewUrl} className="w-full h-64 bg-white" />
+            </div>
+          )}
+
+          {previewKind === 'zip' && selectedFile && (
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+              <Archive className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              <span>
+                ZIP archive ready ({formatBytes(selectedFile.size)}). Up to 10 supported document pages inside will be extracted and merged.
+              </span>
             </div>
           )}
 
@@ -331,7 +526,8 @@ export const OcrPage: React.FC = () => {
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-semibold">Extracted Text (Editable)</span>
-              <div className="flex items-center gap-3 text-xs text-slate-500 font-mono">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-mono">
+                {modelUsed && <span>Model: {modelUsed}</span>}
                 {detectedScripts.length > 0 && <span>Scripts: {detectedScripts.join(', ')}</span>}
                 <span>Pages: {pageCount}</span>
               </div>
@@ -358,7 +554,7 @@ export const OcrPage: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={!extractedText}
@@ -367,7 +563,7 @@ export const OcrPage: React.FC = () => {
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1800);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -375,20 +571,31 @@ export const OcrPage: React.FC = () => {
               <button
                 type="button"
                 disabled={!extractedText}
-                onClick={() => {
-                  const blob = new Blob([extractedText], { type: 'text/plain;charset=utf-8' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `ocr_${language}.txt`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-40"
+                onClick={handleDownloadTxt}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download TXT</span>
               </button>
+              <button
+                type="button"
+                disabled={!extractedText}
+                onClick={handleDownloadJson}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                <span>Download JSON</span>
+              </button>
+              {uploadedFileUrl && (
+                <a
+                  href={buildFileDownloadUrl(uploadedFileUrl, uploadedOriginalName || selectedFile?.name)}
+                  download={uploadedOriginalName || selectedFile?.name || 'ocr_source'}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Source</span>
+                </a>
+              )}
             </div>
 
             {ocrDatasets.length > 0 && (

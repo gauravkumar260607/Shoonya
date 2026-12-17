@@ -30,6 +30,20 @@
       },
       "required": ["uid", "displayName", "role", "active", "updatedAt"]
     },
+    "UserInvite": {
+      "title": "UserInvite",
+      "description": "Administrator pre-provisioned email-to-role mapping claimed automatically when the invited user signs in.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 256 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Administrator", "Annotator", "Reviewer", "Superchecker"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "updatedAt"]
+    },
     "Organization": {
       "title": "Organization",
       "description": "Top-level tribal linguistic research organization.",

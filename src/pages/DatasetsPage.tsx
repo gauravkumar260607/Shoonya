@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { dbService, makeId } from '../services/dbService.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
+import { downloadText } from '../lib/download.ts';
 import { StatusText } from '../components/StatusText.tsx';
 import { QUALITY_STATUSES } from '../types/platform.ts';
 import type { Dataset, DatasetRecord, DatasetType, DatasetVersion } from '../types/platform.ts';
@@ -602,13 +603,11 @@ export const DatasetsPage: React.FC = () => {
   const exportRecords = (fmt: 'json' | 'csv') => {
     if (!activeDataset) return;
     if (fmt === 'json') {
-      const blob = new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${activeDataset.id}_${activeDataset.datasetType}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadText(
+        JSON.stringify(records, null, 2),
+        `${activeDataset.id}_${activeDataset.datasetType}.json`,
+        'application/json;charset=utf-8'
+      );
     } else {
       const headers = ['id', 'datasetType', 'language', 'targetLanguage', 'domain', 'qualityStatus', 'payloadJson'];
       const rows = records.map((r) => [
@@ -621,13 +620,7 @@ export const DatasetsPage: React.FC = () => {
         `"${JSON.stringify(r.payload).replace(/"/g, '""')}"`,
       ]);
       const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${activeDataset.id}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadText(csv, `${activeDataset.id}.csv`, 'text/csv;charset=utf-8');
     }
   };
 

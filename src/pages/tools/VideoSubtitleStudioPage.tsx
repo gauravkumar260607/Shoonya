@@ -4,6 +4,8 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../services/apiClient.ts';
 import { dbService, makeId } from '../../services/dbService.ts';
 import { formatErrorMessage } from '../../lib/firestoreError.ts';
+import { downloadText } from '../../lib/download.ts';
+import { DEFAULT_LANGUAGES } from '../../types/platform.ts';
 
 interface SubtitleCue {
   index: number;
@@ -27,7 +29,10 @@ function formatVttTime(sec: number): string {
 
 export const VideoSubtitleStudioPage: React.FC = () => {
   const { firebaseUser, languages, settings } = useAuth();
-  const activeLanguages = languages.filter((l) => l.active);
+  const activeLanguages = React.useMemo(() => {
+    const active = languages.filter((l) => l.active);
+    return active.length > 0 ? active : DEFAULT_LANGUAGES.filter((l) => l.active);
+  }, [languages]);
   const maxMb = settings.videoMaxSizeMb || 100;
 
   const [videoFile, setVideoFile] = useState<File | null>(null);
@@ -44,6 +49,13 @@ export const VideoSubtitleStudioPage: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    };
+  }, []);
 
   const handleVideoUpload = (file: File | undefined) => {
     if (!file) return;
@@ -52,8 +64,11 @@ export const VideoSubtitleStudioPage: React.FC = () => {
       setError(`Video exceeds the configured ${maxMb} MB limit.`);
       return;
     }
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    const url = URL.createObjectURL(file);
+    blobUrlRef.current = url;
     setVideoFile(file);
-    setVideoSrc(URL.createObjectURL(file));
+    setVideoSrc(url);
     setVideoUrlInput('');
   };
 
@@ -62,6 +77,10 @@ export const VideoSubtitleStudioPage: React.FC = () => {
     if (!/^https?:\/\//i.test(videoUrlInput.trim())) {
       setError('Enter a valid http:// or https:// direct video URL.');
       return;
+    }
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
     }
     setVideoFile(null);
     setVideoSrc(videoUrlInput.trim());
@@ -87,29 +106,33 @@ export const VideoSubtitleStudioPage: React.FC = () => {
       setSuccess(`Generated ${res.cues.length} synchronized subtitle lines.`);
 
       if (firebaseUser) {
-        await dbService.createFileMetadata({
-          id: res.file.fileId,
-          fileName: res.file.fileName,
-          originalName: res.file.originalName,
-          mimeType: res.file.mimeType,
-          sizeBytes: res.file.sizeBytes,
-          category: 'video',
-          storageKey: res.file.storageKey,
-          downloadUrl: res.file.downloadUrl,
-          uploadedBy: firebaseUser.uid,
-          isShared: true,
-        });
-        await dbService.createProcessingJob({
-          id: makeId('job'),
-          toolType: 'video-subtitle',
-          userId: firebaseUser.uid,
-          sourceLanguage: res.detectedLanguage || sourceLanguage,
-          targetLanguage,
-          status: 'Completed',
-          inputSummary: res.file.originalName,
-          outputSummary: `${res.cues.length} subtitle cues`,
-          fileId: res.file.fileId,
-        });
+        try {
+          await dbService.createFileMetadata({
+            id: res.file.fileId,
+            fileName: res.file.fileName,
+            originalName: res.file.originalName,
+            mimeType: res.file.mimeType,
+            sizeBytes: res.file.sizeBytes,
+            category: 'video',
+            storageKey: res.file.storageKey,
+            downloadUrl: res.file.downloadUrl,
+            uploadedBy: firebaseUser.uid,
+            isShared: true,
+          });
+          await dbService.createProcessingJob({
+            id: makeId('job'),
+            toolType: 'video-subtitle',
+            userId: firebaseUser.uid,
+            sourceLanguage: res.detectedLanguage || sourceLanguage,
+            targetLanguage,
+            status: 'Completed',
+            inputSummary: res.file.originalName,
+            outputSummary: `${res.cues.length} subtitle cues`,
+            fileId: res.file.fileId,
+          });
+        } catch (dbErr) {
+          console.warn('Non-blocking video subtitle metadata persistence warning:', dbErr);
+        }
       }
     } catch (err) {
       setError(formatErrorMessage(err, 'Subtitle generation failed.'));
@@ -192,13 +215,7 @@ export const VideoSubtitleStudioPage: React.FC = () => {
       lines.push('');
     });
 
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `subtitles_${targetLanguage}_${subtitleTrack}.${format}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(lines.join('\n'), `subtitles_${targetLanguage}_${subtitleTrack}.${format}`);
   };
 
   return (

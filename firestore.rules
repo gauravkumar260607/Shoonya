@@ -69,6 +69,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidInviteId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 256 && !id.matches('.*[/].*') && id != '.' && id != '..';
+    }
+
+    function isValidUserInvite(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['Administrator', 'Annotator', 'Reviewer', 'Superchecker']
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
     function isValidOrganization(data) {
       return data.keys().hasAll(['id', 'name', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'name', 'description', 'ownerId', 'isShared', 'createdAt', 'updatedAt'])
@@ -387,21 +402,79 @@ service cloud.firestore {
     // Private User Profiles (PII isolated)
     match /users/{userId} {
       allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
-      allow list: if isBootstrapAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow list: if isAdmin() || (
+        isVerified() && (
+          existing().uid == request.auth.uid
+          || (('email' in request.auth.token) && request.auth.token.email is string && existing().email == request.auth.token.email.lower())
+        )
+      );
       allow create: if isValidId(userId) && isVerified() && isValidUser(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (
-          (request.auth.uid == userId && incoming().uid == request.auth.uid && (incoming().role == 'Annotator' || isBootstrapAdmin()))
-          || isAdmin()
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().uid == request.auth.uid
+            && (
+              incoming().role == 'Annotator'
+              || isBootstrapAdmin()
+              || (
+                ('email' in request.auth.token)
+                && request.auth.token.email is string
+                && exists(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower()))
+                && incoming().role == get(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower())).data.role
+                && incoming().active == get(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower())).data.active
+              )
+            )
+          )
         );
       allow update: if isValidId(userId) && isVerified() && isValidUser(incoming())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().uid == existing().uid
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'organizationId', 'preferredLanguage', 'active', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'organizationId', 'preferredLanguage', 'active', 'updatedAt']))
           || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organizationId', 'preferredLanguage', 'updatedAt']))
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (
+        isAdmin()
+        || (
+          isVerified()
+          && ('email' in request.auth.token)
+          && request.auth.token.email is string
+          && existing().email == request.auth.token.email.lower()
+          && existing().uid != request.auth.uid
+        )
+      );
+    }
+
+    // Admin Pre-Provisioned Email Role Invites (PII isolated to owner email & Admins)
+    match /user_invites/{emailId} {
+      allow get: if isValidInviteId(emailId) && isVerified() && (
+        isAdmin()
+        || (('email' in request.auth.token) && request.auth.token.email is string && emailId == request.auth.token.email.lower())
+      );
+      allow list: if isAdmin() || (
+        isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && existing().email == request.auth.token.email.lower()
+      );
+      allow create: if isValidInviteId(emailId) && isAdmin() && isValidUserInvite(incoming())
+        && incoming().email == emailId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidInviteId(emailId) && isAdmin() && isValidUserInvite(incoming())
+        && incoming().email == emailId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'role', 'active', 'updatedAt']);
+      allow delete: if isValidInviteId(emailId) && (
+        isAdmin()
+        || (
+          isVerified()
+          && ('email' in request.auth.token)
+          && request.auth.token.email is string
+          && emailId == request.auth.token.email.lower()
+        )
+      );
     }
 
     // Non-PII User Directory
@@ -411,8 +484,22 @@ service cloud.firestore {
       allow create: if isValidId(userId) && isVerified() && isValidUserDirectory(incoming())
         && incoming().updatedAt == request.time
         && (
-          (request.auth.uid == userId && incoming().uid == request.auth.uid && (incoming().role == 'Annotator' || isBootstrapAdmin()))
-          || isAdmin()
+          isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().uid == request.auth.uid
+            && (
+              incoming().role == 'Annotator'
+              || isBootstrapAdmin()
+              || (
+                ('email' in request.auth.token)
+                && request.auth.token.email is string
+                && exists(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower()))
+                && incoming().role == get(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower())).data.role
+                && incoming().active == get(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower())).data.active
+              )
+            )
+          )
         );
       allow update: if isValidId(userId) && isVerified() && isValidUserDirectory(incoming())
         && incoming().updatedAt == request.time && incoming().uid == existing().uid
@@ -420,7 +507,17 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'active', 'updatedAt']))
           || (request.auth.uid == userId && incoming().role == existing().role && incoming().active == existing().active && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (
+        isAdmin()
+        || (
+          isVerified()
+          && ('email' in request.auth.token)
+          && request.auth.token.email is string
+          && exists(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower()))
+          && get(/databases/$(database)/documents/user_invites/$(request.auth.token.email.lower())).data.uid == userId
+          && userId != request.auth.uid
+        )
+      );
     }
 
     // Organizations

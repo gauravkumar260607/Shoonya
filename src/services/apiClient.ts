@@ -22,6 +22,27 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
 }
 
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = 90000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(
+        'The server request timed out before finishing. Please try again with a smaller file or retry in a moment.'
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function handleApiResponse<T>(res: Response): Promise<T> {
   const text = await res.text();
   let data: Record<string, unknown> = {};
@@ -36,6 +57,8 @@ async function handleApiResponse<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+export { buildFileDownloadUrl } from '../lib/download.ts';
+
 export const apiClient = {
   async translate(payload: {
     text: string;
@@ -44,11 +67,15 @@ export const apiClient = {
     maxChars?: number;
   }) {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/ai/translate', {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/translate',
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      60000
+    );
     return handleApiResponse<{
       translatedText: string;
       detectedSourceLanguage: string;
@@ -64,11 +91,15 @@ export const apiClient = {
     language: string;
   }) {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/ai/transliterate', {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/transliterate',
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      60000
+    );
     return handleApiResponse<{ transliteratedText: string; modelUsed: string }>(res);
   },
 
@@ -87,11 +118,15 @@ export const apiClient = {
     form.append('ocrType', params.ocrType);
     form.append('maxSizeMb', String(params.maxSizeMb));
 
-    const res = await fetch('/api/ai/ocr', {
-      method: 'POST',
-      headers,
-      body: form,
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/ocr',
+      {
+        method: 'POST',
+        headers,
+        body: form,
+      },
+      120000
+    );
     return handleApiResponse<{
       extractedText: string;
       detectedScripts: string[];
@@ -123,11 +158,15 @@ export const apiClient = {
     form.append('sourceLanguage', params.sourceLanguage);
     if (params.targetLanguage) form.append('targetLanguage', params.targetLanguage);
 
-    const res = await fetch('/api/ai/stt', {
-      method: 'POST',
-      headers,
-      body: form,
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/stt',
+      {
+        method: 'POST',
+        headers,
+        body: form,
+      },
+      90000
+    );
     return handleApiResponse<{
       transcript: string;
       translatedText: string;
@@ -152,11 +191,15 @@ export const apiClient = {
     style?: string;
   }) {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/ai/tts', {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/tts',
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+      60000
+    );
     return handleApiResponse<{
       audioBase64: string;
       mimeType: string;
@@ -189,11 +232,15 @@ export const apiClient = {
     form.append('targetLanguage', params.targetLanguage);
     if (params.voiceName) form.append('voiceName', params.voiceName);
 
-    const res = await fetch('/api/ai/s2s', {
-      method: 'POST',
-      headers,
-      body: form,
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/s2s',
+      {
+        method: 'POST',
+        headers,
+        body: form,
+      },
+      120000
+    );
     return handleApiResponse<{
       transcript: string;
       translatedText: string;
@@ -236,11 +283,15 @@ export const apiClient = {
     form.append('targetLanguage', params.targetLanguage);
     form.append('maxSizeMb', String(params.maxSizeMb));
 
-    const res = await fetch('/api/ai/video-subtitles', {
-      method: 'POST',
-      headers,
-      body: form,
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/video-subtitles',
+      {
+        method: 'POST',
+        headers,
+        body: form,
+      },
+      120000
+    );
     return handleApiResponse<{
       detectedLanguage: string;
       cues: Array<{
@@ -269,11 +320,15 @@ export const apiClient = {
     const form = new FormData();
     form.append('file', file);
     form.append('maxSizeMb', String(maxSizeMb));
-    const res = await fetch('/api/files/upload', {
-      method: 'POST',
-      headers,
-      body: form,
-    });
+    const res = await fetchWithTimeout(
+      '/api/files/upload',
+      {
+        method: 'POST',
+        headers,
+        body: form,
+      },
+      90000
+    );
     return handleApiResponse<{
       fileId: string;
       storageKey: string;
@@ -288,15 +343,19 @@ export const apiClient = {
 
   async deleteStoredFile(storageKey: string) {
     const headers = await getAuthHeaders();
-    const res = await fetch(`/api/files/${encodeURIComponent(storageKey)}`, {
-      method: 'DELETE',
-      headers,
-    });
+    const res = await fetchWithTimeout(
+      `/api/files/${encodeURIComponent(storageKey)}`,
+      {
+        method: 'DELETE',
+        headers,
+      },
+      30000
+    );
     return handleApiResponse<{ deleted: boolean }>(res);
   },
 
   async fetchApiDocs() {
-    const res = await fetch('/api/docs');
+    const res = await fetchWithTimeout('/api/docs', {}, 20000);
     return handleApiResponse<{
       platform: string;
       version: string;
@@ -311,11 +370,15 @@ export const apiClient = {
     history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   }) {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/ai/jago-chat', {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/jago-chat',
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      60000
+    );
     return handleApiResponse<{
       reply: string;
       language: string;

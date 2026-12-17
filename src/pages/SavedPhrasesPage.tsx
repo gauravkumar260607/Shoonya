@@ -13,6 +13,7 @@ import { useToast } from '../context/ToastContext.tsx';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { dbService, makeId } from '../services/dbService.ts';
 import { apiClient } from '../services/apiClient.ts';
+import { downloadText } from '../lib/download.ts';
 import { formatErrorMessage } from '../lib/firestoreError.ts';
 import type { SavedPhrase } from '../types/platform.ts';
 
@@ -139,13 +140,7 @@ export const SavedPhrasesPage: React.FC = () => {
           .join(',')
       ),
     ];
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'adivaani_saved_phrases.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(rows.join('\n'), 'adivaani_saved_phrases.csv', 'text/csv;charset=utf-8');
   };
 
   return (

@@ -16,6 +16,7 @@ import { ConfirmModal } from '../../components/ConfirmModal.tsx';
 import { dbService, makeId } from '../../services/dbService.ts';
 import { apiClient } from '../../services/apiClient.ts';
 import { formatErrorMessage } from '../../lib/firestoreError.ts';
+import { downloadText } from '../../lib/download.ts';
 import type { DictionaryEntry } from '../../types/platform.ts';
 
 const PARTS_OF_SPEECH = [
@@ -230,13 +231,7 @@ export const DictionaryPage: React.FC = () => {
           .join(',')
       ),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'adivaani_dictionary.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(lines.join('\n'), 'adivaani_dictionary.csv', 'text/csv;charset=utf-8');
   };
 
   const canModify = (entry: DictionaryEntry) =>

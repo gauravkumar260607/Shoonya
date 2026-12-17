@@ -5,7 +5,8 @@ import { useToast } from '../../context/ToastContext.tsx';
 import { apiClient } from '../../services/apiClient.ts';
 import { dbService, makeId } from '../../services/dbService.ts';
 import { formatErrorMessage } from '../../lib/firestoreError.ts';
-import type { ProcessingJob, Dataset } from '../../types/platform.ts';
+import { downloadText } from '../../lib/download.ts';
+import { DEFAULT_LANGUAGES, type ProcessingJob, type Dataset } from '../../types/platform.ts';
 
 const SCRIPT_OPTIONS = [
   'Devanagari',
@@ -22,7 +23,10 @@ const SCRIPT_OPTIONS = [
 export const TextToTextPage: React.FC = () => {
   const { firebaseUser, profile, languages, settings } = useAuth();
   const { showToast } = useToast();
-  const activeLanguages = languages.filter((l) => l.active && l.supportsTranslation);
+  const activeLanguages = React.useMemo(() => {
+    const active = languages.filter((l) => l.active && l.supportsTranslation);
+    return active.length > 0 ? active : DEFAULT_LANGUAGES.filter((l) => l.active && l.supportsTranslation);
+  }, [languages]);
 
   const [mode, setMode] = useState<'translate' | 'transliterate'>('translate');
   const [sourceLanguage, setSourceLanguage] = useState('Santali');
@@ -99,29 +103,33 @@ export const TextToTextPage: React.FC = () => {
         setModelUsed(res.modelUsed);
 
         if (firebaseUser) {
-          const job: Omit<ProcessingJob, 'createdAt'> = {
-            id: makeId('job'),
-            toolType: 'text-to-text',
-            userId: firebaseUser.uid,
-            sourceLanguage,
-            targetLanguage,
-            status: 'Completed',
-            inputSummary: sourceText.slice(0, 4000),
-            outputSummary: res.translatedText.slice(0, 8000),
-            resultPayload: { modelUsed: res.modelUsed, notes: res.linguisticNotes || '' },
-          };
-          await dbService.createProcessingJob(job);
-          await dbService.logAudit({
-            actorId: firebaseUser.uid,
-            actorName: profile?.displayName,
-            actorRole: profile?.role || 'Annotator',
-            action: 'Text-to-Text Translation',
-            entityType: 'processing_job',
-            entityId: job.id,
-            details: `${sourceLanguage} -> ${targetLanguage}`,
-          });
-          const updated = await dbService.listProcessingJobs(firebaseUser.uid, 'text-to-text');
-          setHistory(updated);
+          try {
+            const job: Omit<ProcessingJob, 'createdAt'> = {
+              id: makeId('job'),
+              toolType: 'text-to-text',
+              userId: firebaseUser.uid,
+              sourceLanguage,
+              targetLanguage,
+              status: 'Completed',
+              inputSummary: sourceText.slice(0, 4000),
+              outputSummary: res.translatedText.slice(0, 8000),
+              resultPayload: { modelUsed: res.modelUsed, notes: res.linguisticNotes || '' },
+            };
+            await dbService.createProcessingJob(job);
+            await dbService.logAudit({
+              actorId: firebaseUser.uid,
+              actorName: profile?.displayName,
+              actorRole: profile?.role || 'Annotator',
+              action: 'Text-to-Text Translation',
+              entityType: 'processing_job',
+              entityId: job.id,
+              details: `${sourceLanguage} -> ${targetLanguage}`,
+            });
+            const updated = await dbService.listProcessingJobs(firebaseUser.uid, 'text-to-text');
+            setHistory(updated);
+          } catch (dbErr) {
+            console.warn('Non-blocking translation job persistence warning:', dbErr);
+          }
         }
       } else {
         const res = await apiClient.transliterate({
@@ -135,18 +143,22 @@ export const TextToTextPage: React.FC = () => {
         setModelUsed(res.modelUsed);
 
         if (firebaseUser) {
-          const job: Omit<ProcessingJob, 'createdAt'> = {
-            id: makeId('job'),
-            toolType: 'transliteration',
-            userId: firebaseUser.uid,
-            sourceLanguage,
-            targetLanguage: targetScript,
-            status: 'Completed',
-            inputSummary: sourceText.slice(0, 4000),
-            outputSummary: res.transliteratedText.slice(0, 8000),
-            resultPayload: { sourceScript, targetScript, modelUsed: res.modelUsed },
-          };
-          await dbService.createProcessingJob(job);
+          try {
+            const job: Omit<ProcessingJob, 'createdAt'> = {
+              id: makeId('job'),
+              toolType: 'transliteration',
+              userId: firebaseUser.uid,
+              sourceLanguage,
+              targetLanguage: targetScript,
+              status: 'Completed',
+              inputSummary: sourceText.slice(0, 4000),
+              outputSummary: res.transliteratedText.slice(0, 8000),
+              resultPayload: { sourceScript, targetScript, modelUsed: res.modelUsed },
+            };
+            await dbService.createProcessingJob(job);
+          } catch (dbErr) {
+            console.warn('Non-blocking transliteration job persistence warning:', dbErr);
+          }
         }
       }
     } catch (err) {
@@ -183,13 +195,7 @@ export const TextToTextPage: React.FC = () => {
 
   const handleDownload = () => {
     const content = `Source (${sourceLanguage}):\n${sourceText}\n\nTranslation (${targetLanguage}):\n${translatedText}\n`;
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `translation_${sourceLanguage}_${targetLanguage}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadText(content, `translation_${sourceLanguage}_${targetLanguage}.txt`);
   };
 
   const handleSaveToDataset = async () => {
